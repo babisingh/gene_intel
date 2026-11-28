@@ -144,8 +144,9 @@ def explain_single_gene(gene_data: dict, persona: str = "student") -> str:
 def format_results_for_llm(results: list) -> str:
     """
     Converts raw Neo4j result dicts to a readable summary for Agent C's context.
-    Each result has the Gene properties (gene_id, name, cds_length,
-    exon_count, canonical_source, ...) plus domains and species.
+    Each result is a dict as execute_search_cypher builds it: the Gene
+    properties (gene_id, name, cds_length, exon_count, canonical_source, ...)
+    plus domains, species_taxon and species_name.
     """
     lines = []
     summed = False
@@ -156,7 +157,7 @@ def format_results_for_llm(results: list) -> str:
         cds = f"CDS: {r.get('cds_length')} bp ({label})" if label else "CDS: not available"
         lines.append(
             f"- {r.get('name', 'unnamed')} ({r.get('gene_id')}) | "
-            f"Species taxon {r.get('species')} | "
+            f"Species: {species_label(r)} | "
             f"{cds} | "
             f"Domains: {domains}"
         )
@@ -167,6 +168,26 @@ def format_results_for_llm(results: list) -> str:
             "them into protein lengths."
         )
     return "\n".join(lines)
+
+
+def species_label(gene: dict) -> str:
+    """
+    A search result's species as Agent C's prompt names it, such as
+    "Homo sapiens (taxon 9606)".
+
+    execute_search_cypher sets species_taxon, and sets species_name to the
+    Species node's name, or to the taxon ID when it finds no Species node.
+    Until 2026-11-28 the summary read a 'species' key that no result has, so
+    Agent C saw "Species taxon None" for every gene and told users that the
+    species data was missing.
+    """
+    taxon = gene.get("species_taxon")
+    name = gene.get("species_name")
+    if name and taxon and name != str(taxon):
+        return f"{name} (taxon {taxon})"
+    if taxon:
+        return f"taxon {taxon}"
+    return name or "not given"
 
 
 # How feature_extractor.py chose the transcript a gene's values describe.
