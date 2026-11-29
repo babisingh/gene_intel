@@ -5,7 +5,7 @@ Tests for cypher_validator.py
 import pytest
 
 from app.agents.cypher_validator import (
-    normalise_taxon_literals,
+    quote_integer_literals,
     undirect_neighbour_links,
     validate_cypher,
 )
@@ -167,7 +167,7 @@ def test_query_without_integer_taxon_ids_comes_back_unchanged():
      "MATCH (g:Gene {biotype: 'protein_coding', species_taxon: '9606'})"),
 ])
 def test_integer_taxon_ids_are_quoted(before, after):
-    assert normalise_taxon_literals(before) == after
+    assert quote_integer_literals(before) == after
 
 
 @pytest.mark.parametrize("cypher", [
@@ -181,14 +181,50 @@ def test_integer_taxon_ids_are_quoted(before, after):
     "WHERE g.species_taxon IN [toString(9606)]",             # a computed list
 ])
 def test_other_literals_are_left_alone(cypher):
-    assert normalise_taxon_literals(cypher) == cypher
+    assert quote_integer_literals(cypher) == cypher
 
 
 def test_apostrophe_in_a_comment_does_not_hide_the_comparison():
     cypher = "// human's genes\nMATCH (g:Gene) WHERE g.species_taxon = 9606 RETURN g LIMIT 1"
-    assert normalise_taxon_literals(cypher) == (
+    assert quote_integer_literals(cypher) == (
         "// human's genes\nMATCH (g:Gene) WHERE g.species_taxon = '9606' RETURN g LIMIT 1"
     )
+
+
+# Gene.chromosome is a string too ('17', 'X', 'MT'), so g.chromosome = 17
+# matched nothing until 2026-11-29.
+@pytest.mark.parametrize("before, after", [
+    ("WHERE g.chromosome = 17", "WHERE g.chromosome = '17'"),
+    ("WHERE g.chromosome <> 1 AND g.species_taxon = 9606",
+     "WHERE g.chromosome <> '1' AND g.species_taxon = '9606'"),
+    ("WHERE g.chromosome IN [1, 2, 'X']", "WHERE g.chromosome IN ['1', '2', 'X']"),
+    ("MATCH (g:Gene {chromosome: 17, species_taxon: 9606})",
+     "MATCH (g:Gene {chromosome: '17', species_taxon: '9606'})"),
+])
+def test_integer_chromosomes_are_quoted(before, after):
+    assert quote_integer_literals(before) == after
+
+
+@pytest.mark.parametrize("cypher", [
+    "WHERE g.chromosome = 'X'",
+    "WHERE g.start > 17 AND g.chromosome = '17'",   # positions are integers
+    "WHERE toInteger(g.chromosome) > 17",           # compares numbers already
+])
+def test_chromosome_strings_and_positions_are_left_alone(cypher):
+    assert quote_integer_literals(cypher) == cypher
+
+
+def test_a_query_on_canonical_transcripts_passes():
+    """Regression, 2026-11-29: is_canonical was missing from the validator's own
+    copy of the transcript properties, so this query was rejected."""
+    cypher = (
+        "MATCH (g:Gene)-[:HAS_TRANSCRIPT]->(t:Transcript)\n"
+        "WHERE t.is_canonical = true AND t.cds_length > 3000 AND g.species_taxon = '9606'\n"
+        "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain)\n"
+        "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species\n"
+        "LIMIT 300"
+    )
+    assert validate_cypher(cypher) == {"valid": True, "error": None, "cypher": cypher}
 
 
 def test_quoted_query_is_still_checked():

@@ -16,6 +16,7 @@ from app.agents.agent_a_semantic import (
 )
 from app.agents.llm_reply import LLMRefusalError
 from app.agents.bio_dictionary import BIO_DICTIONARY, LOADED_SPECIES
+from app.agents.cypher_validator import validate_cypher
 
 
 def test_system_prompt_contains_bio_dictionary_concepts():
@@ -262,3 +263,73 @@ def test_a_neighbour_link_with_an_arrow_runs_without_it():
         "error": None,
     }
     assert mock_client.messages.create.call_count == 1
+
+
+# ── Transcript and Domain properties, and the dictionary's MATCH fragments ──
+
+def test_system_prompt_lists_transcript_and_domain_properties():
+    """Until 2026-11-29 the prompt named no Domain property, so a question about
+    "dehydrogenase domains" was matched against domain IDs and found nothing."""
+    prompt = build_system_prompt()
+    assert "is_canonical (boolean)" in prompt
+    assert "cds_length (integer), exon_count (integer)" in prompt
+    assert "Domain: domain_id (string), source (string), description (string)" in prompt
+    assert "WHERE d.description =~ '(?i).*dehydrogenase.*'" in prompt
+
+
+def test_every_dictionary_concept_is_shown_with_its_match_and_where():
+    """Until 2026-11-29 the prompt showed only each concept's WHERE, so a domain
+    concept came without the MATCH that binds d."""
+    lines = {line.split("': ", 1)[0][3:]: line.split("': ", 1)[1]
+             for line in build_system_prompt().splitlines() if line.startswith("- '")}
+    for concept, entry in BIO_DICTIONARY.items():
+        expected = " ".join(
+            part for part in (
+                " ".join(entry.get("cypher_match", "").split()),
+                f"WHERE {' '.join(entry['cypher_where'].split())}" if entry.get("cypher_where") else "",
+            ) if part
+        )
+        assert lines[concept] == f"{expected} ({entry['description']})", concept
+    assert lines["kinases"].startswith("MATCH (g)-[:HAS_DOMAIN]->(d:Domain) WHERE d.domain_id IN")
+    assert lines["functional team"].startswith("MATCH (g:Gene)-[r:CO_LOCATED_WITH]-(n:Gene) (")
+
+
+def test_every_dictionary_fragment_passes_the_validator():
+    """Each concept, made into a whole query, uses only labels and properties
+    the validator accepts, so Agent A is never taught a fragment that fails."""
+    for concept, entry in BIO_DICTIONARY.items():
+        match = entry.get("cypher_match") or "MATCH (g:Gene)"
+        where = f" WHERE {entry['cypher_where']}" if entry.get("cypher_where") else ""
+        cypher = f"{match}{where} RETURN g as gene, [] as domains, g.species_taxon as species LIMIT 300"
+        result = validate_cypher(" ".join(cypher.split()))
+        assert result["valid"], (concept, result["error"])
+
+
+def test_photosynthesis_genes_no_longer_include_the_kringle_domain():
+    entry = BIO_DICTIONARY["photosynthesis genes"]
+    assert "PF00051" not in entry["cypher_where"]  # Kringle: animal proteases
+    assert "Pfam:PF00504" in entry["cypher_where"]  # chlorophyll a/b binding
+    assert "=~" not in entry["cypher_where"]  # the name pattern matched human PSAP and RPSA
+
+
+def test_metabolic_enzymes_match_domain_names_not_a_kegg_source():
+    entry = BIO_DICTIONARY["metabolic enzymes"]
+    assert "KEGG" not in entry["cypher_where"]
+    assert entry["cypher_where"].startswith("d.description =~ ")
+
+
+def test_conserved_neighbourhoods_compare_species_through_gene_names():
+    """CO_LOCATED_WITH links genes of one species only, so the fragment pairs
+    each neighbour link with a same-named one in another species."""
+    entry = BIO_DICTIONARY["conserved neighbourhood"]
+    assert entry["cypher_match"].count("CO_LOCATED_WITH") == 2
+    assert "g1.species_taxon <> g2.species_taxon" in entry["cypher_where"]
+    assert "toUpper(g2.name) = toUpper(g1.name)" in entry["cypher_where"]
+    assert "toUpper(n2.name) = toUpper(n1.name)" in entry["cypher_where"]
+
+
+def test_the_prompt_says_to_name_the_gene_of_a_conserved_neighbourhood():
+    """Without a named gene the fragment compares every pair of neighbours in the graph."""
+    line = next(line for line in build_system_prompt().splitlines()
+                if line.startswith("- 'conserved neighbourhood': "))
+    assert "always name the gene, as in g1.name = 'INS'" in line

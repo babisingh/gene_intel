@@ -23,7 +23,12 @@ Connected to:
 import re
 
 from anthropic import Anthropic
-from app.agents.bio_dictionary import BIO_DICTIONARY, GENE_PROPERTY_TYPES, LOADED_SPECIES
+from app.agents.bio_dictionary import (
+    BIO_DICTIONARY,
+    GENE_PROPERTY_TYPES,
+    LOADED_SPECIES,
+    TRANSCRIPT_PROPERTY_TYPES,
+)
 from app.agents.cypher_validator import validate_cypher
 from app.agents.llm_reply import reply_text
 from app.config import settings
@@ -45,6 +50,18 @@ Relationships:
 
 ## Valid Gene Properties (with their types)
 {gene_props}
+
+## Transcript and Domain Properties
+Transcript: {transcript_props}. is_canonical is true for the one transcript
+per gene that the gene values below come from.
+Domain: domain_id (string), source (string), description (string). domain_id is
+the source and the accession, as in 'Pfam:PF00069' or 'InterPro:IPR000719';
+source is 'Pfam' or 'InterPro'; description is the domain's name, as in
+'Protein kinase domain'. To find domains by what they are rather than by
+accession, match the name: WHERE d.description =~ '(?i).*dehydrogenase.*'
+CO_LOCATED_WITH: distance_bp (integer). For genes that do not overlap it is the
+gap between them in base pairs, at most 10,000. Overlapping genes are linked
+too, and for them it is how far the second one starts before the first one ends.
 
 ## What the Gene Values Describe
 cds_length, exon_count, utr5_length, utr3_length and utr_cds_ratio describe one
@@ -88,14 +105,31 @@ MATCH (g)-[r:CO_LOCATED_WITH]-(n:Gene)
 """
 
 
+def concept_fragment(entry: dict) -> str:
+    """
+    A Bio-Dictionary entry's Cypher as the prompt shows it: its MATCH, then its
+    WHERE, on one line. Until 2026-11-29 the prompt showed only the WHERE, so a
+    concept that needs a MATCH, such as a domain lookup, came without the
+    pattern that binds its variables (d, r, g1, n1).
+    """
+    parts = []
+    if entry.get("cypher_match"):
+        parts.append(" ".join(entry["cypher_match"].split()))
+    if entry.get("cypher_where"):
+        parts.append(f"WHERE {' '.join(entry['cypher_where'].split())}")
+    return " ".join(parts)
+
+
 def build_system_prompt() -> str:
     bio_dict_text = "\n".join(
-        f"- '{concept}': WHERE {entry.get('cypher_where', '')} "
-        f"({entry['description']})"
+        f"- '{concept}': {concept_fragment(entry)} ({entry['description']})"
         for concept, entry in BIO_DICTIONARY.items()
     )
     gene_props = ", ".join(
         f"{name} ({GENE_PROPERTY_TYPES[name]})" for name in sorted(GENE_PROPERTY_TYPES)
+    )
+    transcript_props = ", ".join(
+        f"{name} ({TRANSCRIPT_PROPERTY_TYPES[name]})" for name in sorted(TRANSCRIPT_PROPERTY_TYPES)
     )
     species_list = "\n".join(
         f"- '{taxon_id}': {common_name} ({scientific_name})"
@@ -103,6 +137,7 @@ def build_system_prompt() -> str:
     )
     return SYSTEM_PROMPT.format(
         gene_props=gene_props,
+        transcript_props=transcript_props,
         species_list=species_list,
         bio_dict=bio_dict_text,
     )

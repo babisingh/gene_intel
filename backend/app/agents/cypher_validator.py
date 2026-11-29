@@ -10,8 +10,8 @@ Prevents Agent A from executing Cypher that:
   - Exceeds safe LIMIT bounds
   - Filters on an OPTIONAL MATCH, which remove no genes
 
-It also quotes integer taxon IDs (g.species_taxon = 9606 becomes
-g.species_taxon = '9606'), because the graph stores taxon IDs as strings and
+It also quotes integer taxon IDs and chromosomes (g.species_taxon = 9606
+becomes g.species_taxon = '9606'), because the graph stores both as strings and
 an integer never matches them, and it drops the arrow from CO_LOCATED_WITH
 relationships, because each pair of neighbours has one, pointing from the gene
 that starts first. validate_cypher returns the rewritten query.
@@ -31,6 +31,7 @@ from app.agents.bio_dictionary import (
     ALLOWED_GENE_PROPERTIES,
     ALLOWED_DOMAIN_PROPERTIES,
     ALLOWED_RELATIONSHIP_TYPES,
+    ALLOWED_TRANSCRIPT_PROPERTIES,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,21 +62,25 @@ OPTIONAL_MATCH_FILTER_ERROR = (
     "with no filter, just before the RETURN, only to list each gene's domains."
 )
 
+# Transcript properties come from bio_dictionary: until 2026-11-29 this list
+# had its own copy without is_canonical, so a query that kept to each gene's
+# canonical transcript was rejected.
 ALL_ALLOWED_PROPS = (
     ALLOWED_GENE_PROPERTIES
     | ALLOWED_DOMAIN_PROPERTIES
-    | {"transcript_id", "type", "exon_count", "support_level"}
+    | ALLOWED_TRANSCRIPT_PROPERTIES
     | {"distance_bp", "taxon_id", "name", "common_name", "kingdom"}
 )
 
-# ── Taxon ID literals ─────────────────────────────────────────────────────────
+# ── Integer literals for string properties ───────────────────────────────────
 # Gene.species_taxon and Species.taxon_id hold strings such as '9606', and
-# Neo4j never treats a string as equal to a number, so g.species_taxon = 9606
-# matches nothing. Agent A's prompt says to quote taxon IDs, but Claude does
-# not always do it, so integer literals compared with these properties are
-# quoted here before the query runs.
+# Gene.chromosome strings such as '17' or 'X'. Neo4j never treats a string as
+# equal to a number, so g.species_taxon = 9606 or g.chromosome = 17 matches
+# nothing. Agent A's prompt gives these types, but Claude does not always
+# follow them, so integer literals compared with these properties are quoted
+# here before the query runs.
 
-TAXON_ID_PROPERTIES = ("species_taxon", "taxon_id")
+STRING_ID_PROPERTIES = ("species_taxon", "taxon_id", "chromosome")
 
 # String literals, quoted identifiers and comments. They are hidden while the
 # rewrites below run, so nothing inside them changes.
@@ -112,32 +117,34 @@ def _rewrite_outside_opaque_text(cypher: str, rewrite) -> str:
     return re.sub(_HIDDEN, lambda _: next(restore), text)
 
 
-_TAXON_KEY = "(?:" + "|".join(TAXON_ID_PROPERTIES) + ")"
-_TAXON_PROP = r"\b[A-Za-z_]\w*\s*\.\s*" + _TAXON_KEY + r"\b"   # g.species_taxon
-_INTEGER = r"(?<![\w.'])\d+(?![\w.'])"                          # 9606, not 9606.5
+_STRING_ID_KEY = "(?:" + "|".join(STRING_ID_PROPERTIES) + ")"
+_STRING_ID_PROP = r"\b[A-Za-z_]\w*\s*\.\s*" + _STRING_ID_KEY + r"\b"   # g.species_taxon
+_INTEGER = r"(?<![\w.'])\d+(?![\w.'])"                                  # 9606, not 9606.5
 _EQUALITY = r"\s*(?:=|<>)\s*"
 
-_TAXON_COMPARISONS = [
-    # g.species_taxon = 9606, s.taxon_id <> 9606
-    re.compile(rf"(?P<pre>{_TAXON_PROP}{_EQUALITY})(?P<num>{_INTEGER})"),
+_STRING_ID_COMPARISONS = [
+    # g.species_taxon = 9606, s.taxon_id <> 9606, g.chromosome = 17
+    re.compile(rf"(?P<pre>{_STRING_ID_PROP}{_EQUALITY})(?P<num>{_INTEGER})"),
     # 9606 = g.species_taxon
-    re.compile(rf"(?P<num>{_INTEGER})(?P<post>{_EQUALITY}{_TAXON_PROP})"),
-    # (s:Species {taxon_id: 9606}), (g:Gene {species_taxon: 9606})
-    re.compile(rf"(?P<pre>[{{,]\s*{_TAXON_KEY}\s*:\s*)(?P<num>{_INTEGER})"),
+    re.compile(rf"(?P<num>{_INTEGER})(?P<post>{_EQUALITY}{_STRING_ID_PROP})"),
+    # (s:Species {taxon_id: 9606}), (g:Gene {species_taxon: 9606, chromosome: 17})
+    re.compile(rf"(?P<pre>[{{,]\s*{_STRING_ID_KEY}\s*:\s*)(?P<num>{_INTEGER})"),
 ]
-# g.species_taxon IN [9606, 10090]
-_TAXON_IN_LIST_RE = re.compile(rf"(?P<pre>{_TAXON_PROP}\s+(?i:IN)\s*\[)(?P<items>[^\[\]]*)\]")
+# g.species_taxon IN [9606, 10090], g.chromosome IN [1, 2]
+_STRING_ID_IN_LIST_RE = re.compile(rf"(?P<pre>{_STRING_ID_PROP}\s+(?i:IN)\s*\[)(?P<items>[^\[\]]*)\]")
 # List items that are all integers or (hidden) strings, e.g. 9606, '10090'
 _LITERAL_ITEMS_RE = re.compile(rf"\s*(?:(?:\d+|{_HIDDEN})\s*(?:,\s*(?:\d+|{_HIDDEN})\s*)*)?")
 
 
-def normalise_taxon_literals(cypher: str) -> str:
+def quote_integer_literals(cypher: str) -> str:
     """
-    Quote integer literals that are compared with a taxon ID property:
+    Quote integer literals that are compared with a taxon ID or a chromosome,
+    which the graph stores as strings:
 
         g.species_taxon = 9606            ->  g.species_taxon = '9606'
         g.species_taxon IN [9606, 10090]  ->  g.species_taxon IN ['9606', '10090']
         (s:Species {taxon_id: 9606})      ->  (s:Species {taxon_id: '9606'})
+        g.chromosome = 17                 ->  g.chromosome = '17'
 
     Text inside string literals, quoted identifiers and comments is not
     touched, and neither is anything other than a plain integer literal:
@@ -161,13 +168,13 @@ def normalise_taxon_literals(cypher: str) -> str:
         return match.group("pre") + re.sub(r"\d+", r"'\g<0>'", items) + "]"
 
     def rewrite(text: str) -> str:
-        for pattern in _TAXON_COMPARISONS:
+        for pattern in _STRING_ID_COMPARISONS:
             text = pattern.sub(quote, text)
-        return _TAXON_IN_LIST_RE.sub(quote_items, text)
+        return _STRING_ID_IN_LIST_RE.sub(quote_items, text)
 
     result = _rewrite_outside_opaque_text(cypher, rewrite)
     if quoted:
-        logger.info("Quoted %d integer taxon ID literal(s) in generated Cypher", quoted)
+        logger.info("Quoted %d integer taxon ID or chromosome literal(s) in generated Cypher", quoted)
     return result
 
 
@@ -217,11 +224,12 @@ def validate_cypher(cypher: str) -> dict:
     """
     Returns: {"valid": bool, "error": str | None, "cypher": str}
 
-    "cypher" is the query to run: the input with integer taxon IDs quoted by
-    normalise_taxon_literals and the arrows dropped from CO_LOCATED_WITH by
-    undirect_neighbour_links. The checks below run on that text.
+    "cypher" is the query to run: the input with integer taxon IDs and
+    chromosomes quoted by quote_integer_literals and the arrows dropped from
+    CO_LOCATED_WITH by undirect_neighbour_links. The checks below run on that
+    text.
     """
-    cypher = undirect_neighbour_links(normalise_taxon_literals(cypher))
+    cypher = undirect_neighbour_links(quote_integer_literals(cypher))
     return {**_check(cypher), "cypher": cypher}
 
 
