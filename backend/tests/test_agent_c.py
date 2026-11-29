@@ -2,8 +2,13 @@
 Tests for the gene values Agent C is given. They must say which transcript
 they describe, and sums over all transcripts (what a graph built before
 canonical_source existed holds) must be labelled as sums. Each gene's
-species must reach Agent C too. No Claude calls.
+species must reach Agent C too, with the species counts of all results,
+listed or not. Agent C is asked for an answer that fits its length limit,
+and an answer cut off at the limit must say so. No Claude calls.
 """
+
+import logging
+from types import SimpleNamespace
 
 import pytest
 from app.agents import agent_c_explainer
@@ -52,21 +57,32 @@ def test_a_gene_without_transcripts_has_no_values():
     assert "0 bp" not in text
 
 
+def reply(text="explanation", stop_reason="end_turn", output_tokens=150):
+    """A stand-in for a Claude reply, with the SDK's fields."""
+    return SimpleNamespace(
+        stop_reason=stop_reason,
+        content=[SimpleNamespace(type="text", text=text)],
+        usage=SimpleNamespace(output_tokens=output_tokens),
+    )
+
+
 @pytest.fixture
 def sent(monkeypatch):
-    """Agent C's Claude client, mocked: keeps what would have been sent."""
-    sent = {}
+    """
+    Agent C's Claude client, mocked: keeps what would have been sent and
+    answers with sent["reply"].
+    """
+    sent = {"reply": reply()}
 
     class FakeMessages:
         def create(self, **kwargs):
             sent.update(kwargs)
-            return object()
+            return sent["reply"]
 
     class FakeClient:
         messages = FakeMessages()
 
     monkeypatch.setattr(agent_c_explainer, "client", FakeClient())
-    monkeypatch.setattr(agent_c_explainer, "reply_text", lambda response: "explanation")
     return sent
 
 
@@ -141,3 +157,96 @@ def test_agent_c_gets_the_species_of_the_genes_a_search_found(sent):
 def test_the_single_gene_prompt_carries_the_described_values(sent):
     assert agent_c_explainer.explain_single_gene(dict(BRCA2)) == "explanation"
     assert describe_gene_values(BRCA2) in sent["messages"][0]["content"]
+
+
+RICE = ("4530", "Oryza sativa")
+ALGA = ("3055", "Chlamydomonas reinhardtii")
+
+
+def gene(n, taxon, species_name):
+    return {"gene_id": f"G{n}", "name": f"gene{n}", "species_taxon": taxon,
+            "species_name": species_name, "domains": []}
+
+
+def explain(results, persona="researcher"):
+    return agent_c_explainer.explain_results(
+        nl_query="Compare photosynthesis genes between green alga, moss and rice",
+        cypher_query="MATCH (g:Gene) RETURN g AS gene",
+        results=results,
+        persona=persona,
+    )
+
+
+def test_agent_c_is_told_the_species_of_genes_it_is_not_shown(sent):
+    """
+    Regression, 2026-11-29: shown the first 20 of 58 photosynthesis genes
+    and only the total, Agent C said moss genes were among the other 38.
+    All 58 were green alga or rice. The counts must cover every result.
+    """
+    explain([gene(n, *RICE) for n in range(20)] + [gene(n, *ALGA) for n in range(20, 25)])
+
+    prompt = sent["messages"][0]["content"]
+    assert (
+        "Species of all 25 results:\n"
+        "- Oryza sativa (taxon 4530): 20\n"
+        "- Chlamydomonas reinhardtii (taxon 3055): 5\n"
+        "No other species is among them.\n"
+    ) in prompt
+    assert "Here are the first 20, in the order the query returned them." in prompt
+    assert "other 5 are not listed: say nothing about them" in prompt
+    assert prompt.count("| Species: Oryza sativa (taxon 4530) |") == 20
+    assert "| Species: Chlamydomonas reinhardtii" not in prompt
+
+
+def test_a_short_result_is_listed_whole(sent):
+    explain([gene(1, "9606", "Homo sapiens"), gene(2, "9598", "Pan troglodytes")])
+
+    prompt = sent["messages"][0]["content"]
+    assert (
+        "Species of all 2 results:\n"
+        "- Homo sapiens (taxon 9606): 1\n"
+        "- Pan troglodytes (taxon 9598): 1\n"
+    ) in prompt
+    assert "Here are all 2:" in prompt
+    assert "not listed" not in prompt
+
+
+def test_a_result_without_species_is_counted_as_such(sent):
+    explain([{"gene_id": None, "domains": []}])
+    assert "Species of the one result:\n- species not given: 1\n" in sent["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("persona", ["business", "student", "researcher"])
+def test_agent_c_is_asked_for_an_answer_that_fits(sent, persona):
+    explain([gene(1, *ALGA)], persona=persona)
+    assert "Keep the whole answer under 500 words." in sent["system"]
+
+
+def test_a_whole_explanation_comes_back_unchanged(sent, caplog):
+    sent["reply"] = reply("## Summary\n\nTen alga genes.", output_tokens=900)
+    with caplog.at_level(logging.INFO, logger="app.agents.agent_c_explainer"):
+        assert explain([gene(1, *ALGA)]) == "## Summary\n\nTen alga genes."
+    assert "stop_reason=end_turn, output_tokens=900" in caplog.text
+
+
+# How the live explanation of 2026-11-29 ended
+LIVE_END = "## Caveats\n\n- Extend name pattern: `(?i).*(PSB|PSA|PET|"
+
+
+@pytest.mark.parametrize("ask", [
+    lambda: explain([gene(1, *ALGA)]),
+    lambda: agent_c_explainer.explain_single_gene(dict(BRCA2)),
+], ids=["search", "single gene"])
+def test_a_cut_off_explanation_says_so(sent, caplog, ask):
+    sent["reply"] = reply(LIVE_END, stop_reason="max_tokens", output_tokens=2048)
+    with caplog.at_level(logging.WARNING, logger="app.agents.agent_c_explainer"):
+        text = ask()
+    assert text == LIVE_END + "\n\n" + agent_c_explainer.CUT_OFF_NOTE
+    assert "explanation cut off at max_tokens" in caplog.text
+
+
+def test_a_code_block_left_open_by_the_cut_is_closed_before_the_note(sent):
+    # Otherwise the note would render as part of the code block.
+    cut = "The query:\n\n```cypher\nMATCH (g:Gene)\nWHERE g.name =~ '(?i).*(PSB|"
+    sent["reply"] = reply(cut + "\n", stop_reason="max_tokens")
+    assert explain([gene(1, *RICE)]) == cut + "\n```\n\n" + agent_c_explainer.CUT_OFF_NOTE
