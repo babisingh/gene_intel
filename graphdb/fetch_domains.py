@@ -263,8 +263,10 @@ def gtf_gene_ids(path: str) -> set:
 
 
 def gff3_gene_ids(path: str) -> set:
-    """Gene IDs of an NCBI GFF3 file, read as the loader reads them:
-    ID=gene-b0001 is gene b0001."""
+    """IDs of the gene rows of an NCBI GFF3 file, read as the loader reads
+    them: ID=gene-b0001 is gene b0001. The loader also reads pseudogene
+    rows as genes; they are left out here, as a pseudogene encodes no
+    protein."""
     ids = set()
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:

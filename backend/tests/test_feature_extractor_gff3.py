@@ -4,7 +4,9 @@ Tests for feature_extractor.py on NCBI GFF3, the format E. coli K-12 comes in.
 fixtures/sample_ecoli.gff3 holds real rows of backend/data/gtf/ecoli_k12.gff3.gz.
 Its protein-coding genes have no transcript rows: each CDS row names its
 gene as Parent. A GFF3 CDS includes the stop codon and a GTF CDS does not,
-so the extractor moves those 3 bp into a stop_codon feature.
+so the extractor moves those 3 bp into a stop_codon feature. A pseudogene
+has a row of type pseudogene in place of gene, and becomes a gene without
+transcripts.
 """
 
 import os
@@ -13,8 +15,47 @@ import pytest
 
 from app.ingestion.feature_extractor import extract_features
 from app.ingestion.gtf_parser import parse_gtf_streaming
+from app.ingestion.neighborhood_builder import build_neighborhood_edges
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "sample_ecoli.gff3")
+
+# Rows of backend/data/gtf/ecoli_k12.gff3.gz with shorter attributes: frsA
+# and its CDS, the crl pseudogene with the two CDS rows NCBI gives it
+# (pseudo=true, no protein_id), the ykfN pseudogene, which has no CDS rows,
+# and ssrA, a gene with nothing under it.
+PSEUDOGENES_GFF3 = (
+    "##gff-version 3\n"
+    "NC_000913.3\tRefSeq\tgene\t256527\t257771\t.\t+\t.\t"
+    "ID=gene-b0239;Name=frsA;gbkey=Gene;gene=frsA;gene_biotype=protein_coding;"
+    "locus_tag=b0239\n"
+    "NC_000913.3\tRefSeq\tCDS\t256527\t257771\t.\t+\t0\t"
+    "ID=cds-NP_414774.1;Parent=gene-b0239;Name=NP_414774.1;gbkey=CDS;gene=frsA;"
+    "locus_tag=b0239;protein_id=NP_414774.1;transl_table=11\n"
+    "NC_000913.3\tRefSeq\tpseudogene\t257829\t259006\t.\t+\t.\t"
+    "ID=gene-b0240;Name=crl;gbkey=Gene;gene=crl;gene_biotype=pseudogene;"
+    "locus_tag=b0240;pseudo=true\n"
+    "NC_000913.3\tRefSeq\tCDS\t257829\t257899\t.\t+\t0\t"
+    "ID=cds-gnl|b0240|CDS251;Parent=gene-b0240;gbkey=CDS;gene=crl;locus_tag=b0240;"
+    "orig_protein_id=gnl|b0240|CDS251;pseudo=true;transl_table=11\n"
+    "NC_000913.3\tRefSeq\tCDS\t258676\t259006\t.\t+\t1\t"
+    "ID=cds-gnl|b0240|CDS251;Parent=gene-b0240;gbkey=CDS;gene=crl;locus_tag=b0240;"
+    "orig_protein_id=gnl|b0240|CDS251;pseudo=true;transl_table=11\n"
+    "NC_000913.3\tRefSeq\tpseudogene\t263150\t263212\t.\t-\t.\t"
+    "ID=gene-b4626;Name=ykfN;gbkey=Gene;gene=ykfN;gene_biotype=pseudogene;"
+    "locus_tag=b4626;pseudo=true\n"
+    "NC_000913.3\tRefSeq\tgene\t2755593\t2755955\t.\t+\t.\t"
+    "ID=gene-b2621;Name=ssrA;gbkey=Gene;gene=ssrA;gene_biotype=other;"
+    "locus_tag=b2621\n"
+)
+
+
+@pytest.fixture(scope="module")
+def with_pseudogenes(tmp_path_factory):
+    path = tmp_path_factory.mktemp("gff3") / "pseudogenes.gff3"
+    path.write_text(PSEUDOGENES_GFF3)
+    genes, transcripts, features = extract_features(
+        parse_gtf_streaming(str(path), "ncbi_gff3"), "511145")
+    return {g["gene_id"]: g for g in genes}, transcripts, features
 
 
 @pytest.fixture(scope="module")
@@ -130,11 +171,51 @@ def test_a_noncoding_gene_takes_its_longest_rna(extracted):
 
 
 def test_a_pseudogene_cds_makes_no_transcript(extracted):
-    # crl (b0240) is a pseudogene row, and those are not loaded as genes
+    # crl (b0240) is a pseudogene row with two CDS rows
     genes, transcripts, features = extracted
-    assert "b0240" not in genes
+    assert genes["b0240"]["biotype"] == "pseudogene"
+    assert not [t for t in transcripts.values() if t["gene_id"] == "b0240"]
     assert all(t["gene_id"] in genes for t in transcripts.values())
     assert all(f["transcript_id"] in transcripts for f in features)
+
+
+def test_a_pseudogene_row_is_a_gene_like_a_gene_row(with_pseudogenes):
+    genes, _, _ = with_pseudogenes
+    assert genes["b0240"] == {
+        "gene_id": "b0240", "name": "crl", "biotype": "pseudogene",
+        "chromosome": "NC_000913.3", "start": 257829, "end": 259006,
+        "strand": "+", "length": 1178, "species_taxon": "511145",
+        "cds_length": 0, "exon_count": 0, "utr5_length": 0, "utr3_length": 0,
+        "utr_cds_ratio": None, "canonical_transcript_id": None,
+        "canonical_source": None,
+    }
+    assert genes["b4626"]["name"] == "ykfN"
+    assert genes["b4626"]["strand"] == "-"
+    assert set(genes["b0240"]) == set(genes["b0239"])
+
+
+def test_a_pseudogene_keeps_the_values_of_a_gene_without_transcripts(with_pseudogenes):
+    # crl has CDS rows and ykfN has none: both come out as ssrA does
+    genes, transcripts, features = with_pseudogenes
+    keys = ("cds_length", "exon_count", "utr5_length", "utr3_length",
+            "utr_cds_ratio", "canonical_transcript_id", "canonical_source")
+    empty = [genes["b2621"][k] for k in keys]
+    assert empty == [0, 0, 0, 0, None, None, None]
+    for gene_id in ("b0240", "b4626"):
+        assert [genes[gene_id][k] for k in keys] == empty, gene_id
+    # Only frsA's protein is a transcript, with all of the features
+    assert [t["transcript_id"] for t in transcripts] == ["NP_414774.1"]
+    assert {f["transcript_id"] for f in features} == {"NP_414774.1"}
+
+
+def test_pseudogenes_are_linked_to_their_neighbours(with_pseudogenes):
+    genes, _, _ = with_pseudogenes
+    edges = build_neighborhood_edges(list(genes.values()), window_bp=10000)
+    assert {(e["from_id"], e["to_id"], e["distance_bp"]) for e in edges} == {
+        ("b0239", "b0240", 58),     # frsA ends at 257771, crl starts at 257829
+        ("b0239", "b4626", 5379),
+        ("b0240", "b4626", 4144),
+    }
 
 
 def test_a_gene_with_nothing_under_it_keeps_empty_values(extracted):

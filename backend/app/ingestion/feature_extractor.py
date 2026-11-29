@@ -26,6 +26,11 @@ CDS and become the stop_codon feature: cds_length is then 3 bp per amino
 acid in every species. A CDS marked partial=true keeps all of its bases and
 gets no codon features, as its ends may not be codons. The tRNA, rRNA and
 ncRNA rows of the non-coding genes are transcripts with exons of their own.
+A pseudogene has a row of type pseudogene in place of a gene row, and it
+becomes a gene the same way, with its gene_biotype, pseudogene, as its
+biotype. A pseudogene encodes no protein, so the CDS rows NCBI gives some
+pseudogenes make no transcript: an E. coli pseudogene has no transcripts
+and keeps 0 and None for the values that come from a canonical transcript.
 
 Connected to:
   - gtf_parser.py: consumes yielded records
@@ -37,7 +42,7 @@ from typing import Dict, List, Tuple
 from collections import Counter, defaultdict
 import logging
 
-from app.ingestion.gtf_parser import GFF3_RNA_TYPES
+from app.ingestion.gtf_parser import GFF3_PSEUDOGENE_TYPE, GFF3_RNA_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +130,8 @@ def extract_features(
 
     # GFF3 CDS rows that hang off their gene, keyed by (gene_id, CDS ID)
     gene_cds: Dict[Tuple[str, str], List[Dict]] = defaultdict(list)
+    # Genes read from GFF3 pseudogene rows
+    pseudogenes = set()
 
     def add_feature(transcript_id: str, f_type: str, start: int, end: int) -> None:
         """Append one feature and add it to its transcript's sums."""
@@ -163,10 +170,12 @@ def extract_features(
         attrs = rec["attributes"]
         f_type = rec["feature_type"]
 
-        if f_type == "gene":
+        if f_type == "gene" or f_type == GFF3_PSEUDOGENE_TYPE:
             gene_id = attrs.get("gene_id", "").strip()
             if not gene_id:
                 continue
+            if f_type == GFF3_PSEUDOGENE_TYPE:
+                pseudogenes.add(gene_id)
             genes[gene_id] = {
                 "gene_id":      gene_id,
                 "name":         attrs.get("gene_name", attrs.get("Name", gene_id)),
@@ -221,9 +230,10 @@ def extract_features(
 
     # Each protein of a GFF3 gene (its CDS rows: two when ribosomal slippage
     # joins two reading frames, as in prfB) becomes a transcript. A
-    # pseudogene's CDS rows are left out: pseudogene rows are not loaded.
+    # pseudogene's CDS rows (pseudo=true, no protein_id) are left out: it
+    # encodes no protein.
     for (gene_id, cds_id), rows in gene_cds.items():
-        if gene_id not in genes:
+        if gene_id not in genes or gene_id in pseudogenes:
             continue
         attrs = rows[0]["attributes"]
         strand = rows[0]["strand"]
