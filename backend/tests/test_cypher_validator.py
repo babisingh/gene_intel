@@ -192,3 +192,62 @@ def test_quoted_query_is_still_checked():
     assert result["valid"] is False
     assert "DELETE" in result["error"]
     assert result["cypher"] == "MATCH (g:Gene) WHERE g.species_taxon = '9606' DELETE g"
+
+
+# ── Filters on an OPTIONAL MATCH ─────────────────────────────────────────────
+# On 2026-11-29 the example searches for Xenopus genes and for human genes next
+# to a transcription factor put their filters on an OPTIONAL MATCH, which
+# removes no rows, and each returned the first 300 human genes in the graph.
+
+XENOPUS_QUERY_2026_11_29 = """
+MATCH (g:Gene)-[:HAS_TRANSCRIPT]->(t:Transcript)
+OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain)
+WHERE g.species_taxon = '8364'
+  AND t.exon_count > 8
+  AND d.domain_id = 'Pfam:PF02931'
+RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species
+LIMIT 300
+"""
+
+ARABIDOPSIS_QUERY_2026_11_29 = """
+MATCH (g:Gene)-[r:CO_LOCATED_WITH]-(neighbor:Gene)
+OPTIONAL MATCH (neighbor)-[:HAS_DOMAIN]->(d:Domain)
+WHERE g.species_taxon = '3702'
+  AND g.utr_cds_ratio > 1.0
+  AND (d.domain_id IN ['Pfam:PF00096', 'Pfam:PF00447', 'Pfam:PF00010'] OR neighbor.name =~ '(?i).*(transcription factor|TF).*')
+RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species
+LIMIT 300
+"""
+
+RETURN_GENES = "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species LIMIT 300"
+
+
+@pytest.mark.parametrize("cypher", [
+    XENOPUS_QUERY_2026_11_29,
+    ARABIDOPSIS_QUERY_2026_11_29,
+    # A property map on it filters nothing either
+    "MATCH (g:Gene) WHERE g.species_taxon = '8364' "
+    "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain {domain_id: 'Pfam:PF02931'}) " + RETURN_GENES,
+    # The WITH in CO_LOCATED_WITH does not end the OPTIONAL MATCH
+    "MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain) "
+    "optional match (g)-[r:CO_LOCATED_WITH]-(n:Gene) where r.distance_bp < 2000 " + RETURN_GENES,
+])
+def test_a_filter_on_an_optional_match_is_rejected(cypher):
+    result = validate_cypher(cypher)
+    assert result["valid"] is False
+    assert result["error"].startswith("A WHERE or {property: value} on an OPTIONAL MATCH removes no genes")
+
+
+@pytest.mark.parametrize("cypher", [
+    # The shape Agent A's Rule 1 asks for
+    "MATCH (g:Gene) WHERE g.species_taxon = '8364' AND g.exon_count > 8 "
+    "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) " + RETURN_GENES,
+    # A WHERE after a WITH filters rows
+    "MATCH (g:Gene) WHERE g.species_taxon = '4932' "
+    "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) WITH g, d WHERE d IS NULL " + RETURN_GENES,
+    # The keywords inside a string are not clauses
+    "MATCH (g:Gene) WHERE g.name <> 'OPTIONAL MATCH (x) WHERE {' "
+    "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) " + RETURN_GENES,
+])
+def test_an_optional_match_without_a_filter_passes(cypher):
+    assert validate_cypher(cypher) == {"valid": True, "error": None, "cypher": cypher}
