@@ -4,7 +4,8 @@ they describe, and sums over all transcripts (what a graph built before
 canonical_source existed holds) must be labelled as sums. Each gene's
 species must reach Agent C too, with the species counts of all results,
 listed or not. Agent C is asked for an answer that fits its length limit,
-and an answer cut off at the limit must say so. No Claude calls.
+and an answer cut off at the limit must say so. The domains its prompts
+mention come with their names from the graph. No Claude calls.
 """
 
 import logging
@@ -168,12 +169,14 @@ def gene(n, taxon, species_name):
             "species_name": species_name, "domains": []}
 
 
-def explain(results, persona="researcher"):
+def explain(results, persona="researcher", cypher="MATCH (g:Gene) RETURN g AS gene",
+            domain_names=None):
     return agent_c_explainer.explain_results(
         nl_query="Compare photosynthesis genes between green alga, moss and rice",
-        cypher_query="MATCH (g:Gene) RETURN g AS gene",
+        cypher_query=cypher,
         results=results,
         persona=persona,
+        domain_names=domain_names,
     )
 
 
@@ -250,3 +253,90 @@ def test_a_code_block_left_open_by_the_cut_is_closed_before_the_note(sent):
     cut = "The query:\n\n```cypher\nMATCH (g:Gene)\nWHERE g.name =~ '(?i).*(PSB|"
     sent["reply"] = reply(cut + "\n", stop_reason="max_tokens")
     assert explain([gene(1, *RICE)]) == cut + "\n```\n\n" + agent_c_explainer.CUT_OFF_NOTE
+
+
+# As graphdb/domains/names.tsv.gz gives them
+NAMES = {
+    "Pfam:PF00016": "Ribulose bisphosphate carboxylase large chain, catalytic domain",
+    "Pfam:PF00051": "Kringle domain",
+    "Pfam:PF02427": "Photosystem I reaction centre subunit IV / PsaE",
+    "InterPro:IPR003375": "Photosystem I PsaE, reaction centre subunit IV",
+}
+# The live photosynthesis query of 2026-11-29
+PHOTOSYNTHESIS_CYPHER = (
+    "MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain) "
+    "WHERE g.species_taxon IN ['3055', '3218', '4530'] "
+    "AND (d.domain_id IN ['Pfam:PF00016', 'Pfam:PF00051'] "
+    "OR g.name =~ '(?i).*(PSB|PSA|RUB|RBCS).*') "
+    "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, "
+    "g.species_taxon as species LIMIT 300"
+)
+
+
+def test_the_prompt_names_the_domains_of_the_query_and_the_listed_genes(sent):
+    """
+    Regression, 2026-11-29: given domain IDs only, Agent C called Pfam:PF00016
+    and PF00051 "likely chlorophyll-binding", and PF02427 "PSI subunit III".
+    """
+    psae = {**gene(1, *ALGA), "name": "PSAE",
+            "domains": ["Pfam:PF02427", "InterPro:IPR008990", "InterPro:IPR003375"]}
+    # IPR008990 as a Domain node without a name
+    explain([psae], cypher=PHOTOSYNTHESIS_CYPHER,
+            domain_names={**NAMES, "InterPro:IPR008990": ""})
+
+    assert (
+        "Names of the protein domains the search looked for or the genes above carry, "
+        "from the graph:\n"
+        "- Pfam:PF00016: Ribulose bisphosphate carboxylase large chain, catalytic domain\n"
+        "- Pfam:PF00051: Kringle domain\n"
+        "- Pfam:PF02427: Photosystem I reaction centre subunit IV / PsaE\n"
+        "- InterPro:IPR008990: no name in the graph\n"
+        "- InterPro:IPR003375: Photosystem I PsaE, reaction centre subunit IV\n"
+    ) in sent["messages"][0]["content"]
+
+
+def test_a_domain_the_graph_lacks_is_named_as_such(sent):
+    explain([gene(1, *RICE)], cypher="MATCH (d:Domain {domain_id: 'Pfam:PF99999'})",
+            domain_names={})
+    assert "- Pfam:PF99999: not in the graph\n" in sent["messages"][0]["content"]
+
+
+def test_without_looked_up_names_the_prompt_lists_no_names(sent):
+    explain([{**gene(1, *ALGA), "domains": ["Pfam:PF02427"]}], domain_names=None)
+    assert "Names of the protein domains" not in sent["messages"][0]["content"]
+
+
+def test_domains_mentioned_are_those_of_the_query_then_of_the_listed_genes():
+    genes = [{**gene(n, *RICE), "domains": [f"Pfam:PF{n:05d}", "Pfam:PF00051"]}
+             for n in range(1, 26)]
+    genes[0]["domains"] = [f"Pfam:PF1000{k}" for k in range(1, 8)]  # 7: the line shows 5
+
+    ids = agent_c_explainer.domains_mentioned(genes, "WHERE d.domain_id = 'Pfam:PF00051'")
+
+    # Genes 21 to 25 are not listed, so their domains are not mentioned
+    assert ids == (["Pfam:PF00051"]
+                   + [f"Pfam:PF1000{k}" for k in range(1, 6)]
+                   + [f"Pfam:PF{n:05d}" for n in range(2, 21)])
+
+
+def test_agent_c_is_told_that_absence_from_the_results_is_not_absence_from_a_genome(sent):
+    """
+    Regression, 2026-11-29: Agent C called PsbR (Pfam:PF04725) absent in the
+    green alga, which has a gene with it; the search had not found that gene.
+    """
+    explain([gene(1, *ALGA)])
+    system = " ".join(sent["system"].split())
+    assert "A gene or domain missing from them is not evidence that a species lacks it" in system
+    assert "do not guess what a domain is from its ID" in system
+
+
+def test_the_single_gene_prompt_names_its_domains(sent):
+    brca2 = {**BRCA2, "domains": ["Pfam:PF09103", "InterPro:IPR015252"],
+             "domain_names": {"Pfam:PF09103": "BRCA2, oligonucleotide/oligosaccharide-binding, "
+                                              "domain 1"}}
+
+    agent_c_explainer.explain_single_gene(brca2)
+
+    assert ("Domains: Pfam:PF09103 (BRCA2, oligonucleotide/oligosaccharide-binding, "
+            "domain 1), InterPro:IPR015252\n") in sent["messages"][0]["content"]
+    assert "do not guess what a domain is from its ID" in " ".join(sent["system"].split())

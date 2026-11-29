@@ -29,10 +29,11 @@ import logging
 import re
 
 from app.agents.agent_a_semantic import generate_cypher_with_retry
-from app.agents.agent_c_explainer import explain_results
+from app.agents.agent_c_explainer import domains_mentioned, explain_results
 from app.agents.llm_reply import LLMRefusalError
 from app.db.queries.search_queries import (
     build_edges_from_results,
+    domain_names,
     execute_search_cypher,
     relationship_type_exists,
 )
@@ -71,6 +72,8 @@ class SearchState(TypedDict):
     cypher_error: Optional[str]
     raw_results: List[dict]
     edges: List[dict]
+    # {domain_id: name} for the domains Agent C's prompt mentions; None if not looked up
+    domain_names: dict | None
     # Output
     explanation: str
     success: bool
@@ -128,7 +131,13 @@ def neo4j_node(state: SearchState, driver) -> SearchState:
                 if not relationship_type_exists(session, "HAS_DOMAIN"):
                     missing_data = "domains"
 
-        return {**state, "raw_results": raw_results, "edges": edges, "missing_data": missing_data}
+            # Names for the domains Agent C's prompt will mention
+            names = None
+            if raw_results:
+                names = domain_names(session, domains_mentioned(raw_results, state["cypher"]))
+
+        return {**state, "raw_results": raw_results, "edges": edges,
+                "missing_data": missing_data, "domain_names": names}
     except Exception as exc:
         logger.error("Neo4j execution error: %s", exc)
         return {
@@ -158,6 +167,7 @@ def agent_c_node(state: SearchState) -> SearchState:
             cypher_query=state.get("cypher", ""),
             results=state["raw_results"],
             persona=state["persona"],
+            domain_names=state.get("domain_names"),
         )
         return {**state, "explanation": explanation, "success": True, "error": None}
     except Exception as exc:
@@ -225,6 +235,7 @@ async def run_search(
         "cypher_error": None,
         "raw_results": [],
         "edges": [],
+        "domain_names": None,
         "explanation": "",
         "success": False,
         "error": None,
