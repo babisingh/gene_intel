@@ -1,36 +1,39 @@
 /**
- * ResultsViewSwitch: picks how App.tsx draws an answer, as a family grid
- * (FamilyGrid) or as a network (GraphView). App.tsx shows it only for
- * answers that have a grid, which takes genes from two species or more.
+ * ResultsViewSwitch: picks how App.tsx draws an answer: as a family grid
+ * (FamilyGrid), as clusters of neighbouring genes (GeneClusters) or as a
+ * network (GraphView). App.tsx offers only the views an answer has, and shows
+ * the switch only when there are two or more.
  */
 
-export type ResultsView = 'grid' | 'network'
+export type ResultsView = 'grid' | 'clusters' | 'network'
 
-const OPTIONS: { view: ResultsView; label: string }[] = [
-  { view: 'grid', label: 'Family grid' },
-  { view: 'network', label: 'Network' },
-]
+const LABELS: Record<ResultsView, string> = {
+  grid: 'Family grid',
+  clusters: 'Gene clusters',
+  network: 'Network',
+}
 
 interface ResultsViewSwitchProps {
+  views: ResultsView[]
   view: ResultsView
   onChange: (view: ResultsView) => void
 }
 
-export function ResultsViewSwitch({ view, onChange }: ResultsViewSwitchProps) {
+export function ResultsViewSwitch({ views, view, onChange }: ResultsViewSwitchProps) {
   return (
     <div role="tablist" aria-label="How to show the answer" className="inline-flex rounded-lg border border-gray-700 bg-gray-900 p-0.5">
-      {OPTIONS.map((option) => (
+      {views.map((option) => (
         <button
-          key={option.view}
+          key={option}
           type="button"
           role="tab"
-          aria-selected={view === option.view}
-          onClick={() => onChange(option.view)}
+          aria-selected={view === option}
+          onClick={() => onChange(option)}
           className={`rounded-md px-3 py-1 text-xs transition-colors ${
-            view === option.view ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-gray-200'
+            view === option ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-gray-200'
           }`}
         >
-          {option.label}
+          {LABELS[option]}
         </button>
       ))}
     </div>
