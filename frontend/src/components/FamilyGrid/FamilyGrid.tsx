@@ -15,7 +15,9 @@ import type { GeneNode } from '../../types'
 import type { ColumnTree, FamilyGrid as FamilyGridData, FamilyRow, GridGene } from '../../utils/familyGrid'
 import { useSearchStore } from '../../store/searchStore'
 import { useUiStore } from '../../store/uiStore'
-import { geneValuesBasis } from '../../utils/geneValues'
+import { GeneTipBody, TipBox, count, displayName, placeTip, shorten } from '../GeneTip'
+import type { TipPlace } from '../GeneTip'
+import { LegendItem } from '../LegendItem'
 
 const LABEL_WIDTH = 184
 const COLUMN_WIDTH = 76
@@ -75,22 +77,10 @@ function isUniform(row: FamilyRow): boolean {
   return row.kind === 'family' && row.cells.every((cell) => cell.length === 1 && !cell[0].placedBy)
 }
 
-function count(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`
-}
-
 function subLabel(row: FamilyRow): string {
   if (row.kind === 'other') return `${count(row.geneCount, 'gene')}, no match by name`
   if (row.kind === 'unnamed') return `${count(row.geneCount, 'gene')}, no family found`
   return `${count(row.geneCount, 'gene')} in ${count(row.speciesCount, 'species', 'species')}`
-}
-
-function shorten(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
-}
-
-function displayName(gene: GeneNode): string {
-  return gene.name && gene.name !== gene.gene_id ? gene.name : 'Unnamed gene'
 }
 
 export function FamilyGrid({ grid }: { grid: FamilyGridData }) {
@@ -99,7 +89,7 @@ export function FamilyGrid({ grid }: { grid: FamilyGridData }) {
   const openDrawer = useUiStore((s) => s.openDrawer)
 
   const areaRef = useRef<HTMLDivElement>(null)
-  const [tip, setTip] = useState<{ left: number; top: number; content: TipContent } | null>(null)
+  const [tip, setTip] = useState<{ place: TipPlace; content: TipContent } | null>(null)
   const [showAll, setShowAll] = useState(false)
 
   const uniform = grid.rows.filter(isUniform)
@@ -116,13 +106,7 @@ export function FamilyGrid({ grid }: { grid: FamilyGridData }) {
   const segments = treeSegments(grid.tree, columnX, treeBottom)
 
   const showTip = (target: Element, content: TipContent) => {
-    const area = areaRef.current
-    if (!area) return
-    const box = target.getBoundingClientRect()
-    const frame = area.getBoundingClientRect()
-    const half = 136
-    const left = Math.min(Math.max(box.left + box.width / 2 - frame.left, half), frame.width - half)
-    setTip({ left, top: box.top - frame.top, content })
+    if (areaRef.current) setTip({ place: placeTip(target, areaRef.current), content })
   }
   const hideTip = () => setTip(null)
 
@@ -259,12 +243,9 @@ export function FamilyGrid({ grid }: { grid: FamilyGridData }) {
         </div>
 
         {tip && (
-          <div
-            className="pointer-events-none absolute z-20 w-64 -translate-x-1/2 -translate-y-full rounded-lg border border-gray-700 bg-gray-900 p-3 text-xs shadow-xl"
-            style={{ left: tip.left, top: tip.top - 8 }}
-          >
+          <TipBox place={tip.place}>
             <TipBody content={tip.content} />
-          </div>
+          </TipBox>
         )}
       </div>
 
@@ -279,17 +260,6 @@ export function FamilyGrid({ grid }: { grid: FamilyGridData }) {
         <LegendItem mark={<circle cx={7} cy={7} r={1.5} fill={EMPTY} />}>None in the answer</LegendItem>
       </div>
     </section>
-  )
-}
-
-function LegendItem({ mark, children }: { mark: ReactNode; children: ReactNode }) {
-  return (
-    <span className="flex items-center gap-1.5">
-      <svg width={14} height={14} aria-hidden="true">
-        {mark}
-      </svg>
-      {children}
-    </span>
   )
 }
 
@@ -311,28 +281,5 @@ function TipBody({ content }: { content: TipContent }) {
   }
 
   const { gene, placedBy } = content.entry
-  // cds_length leaves out the stop codon, so it is three times the protein's
-  // length when it describes one transcript; a sum over transcripts is not.
-  const facts = [
-    gene.cds_length && gene.canonical_source ? `${Math.round(gene.cds_length / 3)} amino acids` : null,
-    gene.cds_length && !gene.canonical_source ? `CDS ${gene.cds_length.toLocaleString()} bp` : null,
-    gene.exon_count ? count(gene.exon_count, 'exon') : null,
-  ].filter(Boolean)
-  const basis = geneValuesBasis(gene)
-  return (
-    <>
-      <div className="font-semibold text-white">{displayName(gene)}</div>
-      <div className="text-gray-400">{gene.species_name}</div>
-      <div className="font-mono text-gray-500">{gene.gene_id}</div>
-      {facts.length > 0 && (
-        <div className="mt-1 text-gray-300">
-          {facts.join(', ')}
-          {basis && <span className="text-gray-500"> ({basis})</span>}
-        </div>
-      )}
-      {gene.chromosome && <div className="text-gray-300">Chromosome {gene.chromosome}</div>}
-      {placedBy && <div className="mt-1 text-blue-300">Placed here by {placedBy}, which only this family shares</div>}
-      <div className="mt-1 text-gray-600">Click to open the gene</div>
-    </>
-  )
+  return <GeneTipBody gene={gene} note={placedBy && `Placed here by ${placedBy}, which only this family shares`} />
 }
