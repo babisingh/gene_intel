@@ -16,13 +16,31 @@ Connected to:
   - frontend ExplainerCard.tsx: renders the returned explanation text
 """
 
+import logging
+from collections import Counter
 from typing import Optional
 
 from anthropic import Anthropic
 from app.agents.llm_reply import reply_text
 from app.config import settings
 
+logger = logging.getLogger(__name__)
+
 client = Anthropic(api_key=settings.anthropic_api_key)
+
+# How many of a search's genes Agent C's prompt lists, one line each.
+GENES_IN_PROMPT = 20
+
+# Explanations that reached agent_llm_max_tokens (2048) ran to 720 to 820
+# words, and one stopped mid-sentence (2026-11-29), so ask for well under that.
+LENGTH_INSTRUCTION = """
+    Keep the whole answer under 500 words. Replies stop at a fixed length and a
+    longer answer loses its ending, so pick the most telling genes and findings
+    rather than covering every one.
+"""
+
+# Ends an explanation that Claude stopped at max_tokens.
+CUT_OFF_NOTE = "*This explanation was cut off at the length limit, so its end is missing.*"
 
 PERSONA_INSTRUCTIONS = {
     "business": """
@@ -71,23 +89,27 @@ def explain_results(
       results:     List of Neo4j result dicts from the search
       persona:     "business" | "student" | "researcher"
 
-    Returns: Plain-text explanation string
+    Returns: the explanation in Markdown, ending with CUT_OFF_NOTE when
+    Claude's reply was cut off at max_tokens
     """
     persona_instruction = PERSONA_INSTRUCTIONS.get(persona, PERSONA_INSTRUCTIONS["student"])
 
-    # Format results for the LLM context (truncate to avoid huge prompts)
-    results_summary = format_results_for_llm(results[:20])  # max 20 genes in context
+    # Only the first genes are listed, to keep the prompt small; the species
+    # counts cover all of them.
+    shown = results[:GENES_IN_PROMPT]
 
     system = f"""
     You are Agent C of the Gene-Intel Discovery Engine.
     {persona_instruction}
+    {LENGTH_INSTRUCTION}
     """
 
     user_message = (
         f'The user asked: "{nl_query}"\n\n'
         f"The search returned {len(results)} matching genes.\n"
-        f"Here are the top results:\n\n"
-        f"{results_summary}\n\n"
+        f"{species_counts(results)}\n\n"
+        f"{listing_intro(len(shown), len(results))}\n\n"
+        f"{format_results_for_llm(shown)}\n\n"
     )
 
     if persona == "researcher":
@@ -102,7 +124,7 @@ def explain_results(
         messages=[{"role": "user", "content": user_message}],
     )
 
-    return reply_text(response)
+    return explanation_text(response)
 
 
 def explain_single_gene(gene_data: dict, persona: str = "student") -> str:
@@ -138,7 +160,7 @@ def explain_single_gene(gene_data: dict, persona: str = "student") -> str:
         messages=[{"role": "user", "content": user_message}],
     )
 
-    return reply_text(response)
+    return explanation_text(response)
 
 
 def format_results_for_llm(results: list) -> str:
@@ -188,6 +210,59 @@ def species_label(gene: dict) -> str:
     if taxon:
         return f"taxon {taxon}"
     return name or "not given"
+
+
+def species_counts(results: list) -> str:
+    """
+    How all of a search's results split by species, for Agent C's prompt.
+
+    The prompt lists only the first GENES_IN_PROMPT genes. Told just the
+    total, Agent C guessed about the rest: on 2026-11-29 it said moss genes
+    were among the 58 photosynthesis results but outside the first 20, when
+    all 58 were green alga or rice.
+    """
+    n = len(results)
+    lines = ["Species of the one result:" if n == 1 else f"Species of all {n} results:"]
+    for label, count in Counter(species_label(r) for r in results).most_common():
+        name = "species not given" if label == "not given" else label
+        lines.append(f"- {name}: {count}")
+    lines.append("No other species is among them.")
+    return "\n".join(lines)
+
+
+def listing_intro(shown: int, total: int) -> str:
+    """The line before the genes that Agent C's prompt lists."""
+    if shown == total:
+        return "Here it is:" if total == 1 else f"Here are all {total}:"
+    return (
+        f"Here are the first {shown}, in the order the query returned them. The "
+        f"other {total - shown} are not listed: say nothing about them beyond "
+        "the species counts above."
+    )
+
+
+def explanation_text(response) -> str:
+    """
+    The text of an Agent C reply. When Claude stopped at max_tokens it ends
+    with CUT_OFF_NOTE, after closing a code block the cut left open, so a cut
+    answer cannot pass for a whole one: on 2026-11-29 a search explanation
+    stopped mid-sentence and nothing said so.
+    """
+    text = reply_text(response)
+    usage = getattr(response, "usage", None)
+    logger.info(
+        "Agent C: stop_reason=%s, output_tokens=%s",
+        response.stop_reason, getattr(usage, "output_tokens", None),
+    )
+    if response.stop_reason != "max_tokens":
+        return text
+    logger.warning(
+        "Agent C: explanation cut off at max_tokens=%s", settings.agent_llm_max_tokens
+    )
+    text = text.rstrip()
+    if text.count("```") % 2:
+        text += "\n```"
+    return f"{text}\n\n{CUT_OFF_NOTE}"
 
 
 # How feature_extractor.py chose the transcript a gene's values describe.
