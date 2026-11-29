@@ -11,7 +11,7 @@ import type { DiscoveryChip } from '../../types'
 // Agent A from guessing one. The earlier buttons were declined by Claude, came
 // back empty (gene names matched as words, a KEGG source no domain has),
 // returned a count instead of genes, or failed when Neo4j rejected the query.
-export const DISCOVERY_CHIPS: DiscoveryChip[] = [
+const DISCOVERY_CHIPS: DiscoveryChip[] = [
   // ── CROSS-SPECIES ──
   {
     // 38 genes in 6 vertebrates

@@ -12,7 +12,9 @@ Genes are matched not by DNA sequence but by **structural architecture** — the
 
 - Python 3.11+
 - Node.js 20+
-- Neo4j AuraDB account (free tier at [console.neo4j.io](https://console.neo4j.io))
+- Neo4j 5 running locally (production runs Neo4j 5.26 Community): build the
+  whole graph into a local image with `graphdb/` (see "Running it locally" in
+  `graphdb/README.md`), or start an empty Neo4j 5 and load it in step 3
 - Anthropic API key
 
 ### 2. Backend Setup
@@ -24,7 +26,7 @@ pip install -r requirements.txt
 
 # Configure environment
 cp .env.example .env
-# Edit .env with your Neo4j AuraDB credentials and Anthropic API key
+# Edit .env with your local Neo4j's password and your Anthropic API key
 
 # Initialise Neo4j schema (run once)
 python scripts/init_schema.py
@@ -119,7 +121,7 @@ Agent A (Claude claude-sonnet-4-5)
 Cypher Validator (whitelist check)
       │
       ▼
-Neo4j AuraDB (graph query)
+Neo4j 5.26 Community (graph query)
       │
       ▼
 Agent C (Claude claude-sonnet-4-5)

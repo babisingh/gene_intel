@@ -22,6 +22,13 @@ from app.ingestion.domain_ingest_uniprot import (
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _make_protein(acc: str, gene: str, pfam_acc: str, start: int, end: int):
+    """One UniProtKB entry as the UniProt REST API returns it in JSON.
+
+    A Domain feature gives the domain's name and position but no Pfam
+    accession. The Pfam accession is a cross-reference of the whole protein,
+    in uniProtKBCrossReferences, which is where fetch_uniprot_domains reads
+    it from.
+    """
     return {
         "primaryAccession": acc,
         "genes": [{"geneName": {"value": gene}}],
@@ -33,9 +40,9 @@ def _make_protein(acc: str, gene: str, pfam_acc: str, start: int, end: int):
                     "start": {"value": start},
                     "end": {"value": end},
                 },
-                "dbReferences": [{"database": "Pfam", "id": pfam_acc}],
             }
         ],
+        "uniProtKBCrossReferences": [{"database": "Pfam", "id": pfam_acc}],
     }
 
 

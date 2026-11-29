@@ -107,7 +107,7 @@ The gap between a biological question and a database query is the primary barrie
 └────────────────────────┬────────────────────────────────────────┘
                          │
 ┌────────────────────────▼────────────────────────────────────────┐
-│                   NEO4J AURADB (Graph)                          │
+│               NEO4J 5.26 COMMUNITY (Graph)                      │
 │                                                                 │
 │   (:Species)─[:HAS_GENE]→(:Gene)─[:HAS_TRANSCRIPT]→(:Transcript)│
 │                (:Transcript)─[:HAS_FEATURE]→(:Feature)          │
@@ -129,7 +129,7 @@ The gap between a biological question and a database query is the primary barrie
 | Layer | Technology | Rationale |
 |-------|-----------|-----------|
 | Backend | FastAPI (Python 3.11) | Async, typed, production-grade |
-| Graph DB | Neo4j AuraDB | Native property graph, Cypher, spatial indexes |
+| Graph DB | Neo4j 5.26 Community, self-hosted on Railway | Native property graph, Cypher, spatial indexes |
 | AI Agents | Claude Sonnet (Anthropic) + LangGraph | Best-in-class reasoning; LangGraph for stateful multi-agent flows |
 | Frontend | React 18 + TypeScript + Sigma.js v3 | WebGL rendering for large graphs |
 | State | Zustand + React Query | Minimal, predictable async state |
@@ -289,7 +289,9 @@ batch_writer.py              → UNWIND batches of 1,000 nodes/edges
                                MERGE semantics (safe to re-run)
        │
        ▼
-Neo4j AuraDB
+Neo4j (over Bolt)            → in production, graphdb/ writes CSV files
+                               instead and bulk-imports them into the
+                               neo4j service's image (graphdb/README.md)
 ```
 
 ### 4.2 Key Engineering Decisions
@@ -607,7 +609,7 @@ Twelve curated example queries — organised into four categories (Cross-Species
 
 ### 10.1 Data Scale
 
-The current 15-species MVP is deliberately small — it fits in a free-tier Neo4j AuraDB instance and can be ingested on a laptop. Scaling to a production research platform requires:
+The current 15-species MVP is deliberately small, though its graph of 15.8 million nodes and 18.6 million relationships is already far beyond the limits of a free-tier Neo4j AuraDB instance. It runs on a single Neo4j 5.26 Community server on Railway, with the whole graph built into the server's image, and can be ingested on a laptop. Scaling to a production research platform requires:
 
 **Phase 1 (Near-term): 100 species**
 - Expand Ensembl coverage to all major model and non-model organisms
@@ -634,7 +636,7 @@ The current 15-species MVP is deliberately small — it fits in a free-tier Neo4
 
 | Phase | Hardware | Estimated Cost |
 |-------|----------|---------------|
-| MVP (current) | Laptop + AuraDB Free | $0 |
+| MVP (current) | Railway: the web app and Neo4j 5.26 Community (about 1.3 GB of memory after warm-up) | ~$13/month for Neo4j (an estimate from 2026-11-27) |
 | Phase 1 (100 species) | 8-core VM, 64 GB RAM, 500 GB SSD | ~$300/month cloud |
 | Phase 2 (1,000 species) | 32-core server, 256 GB RAM, 2 TB NVMe | ~$2,000/month or on-prem |
 | Phase 3 (pan-genome) | HPC cluster, 1 TB RAM, distributed Neo4j | ~$50,000–200,000/year |
@@ -656,7 +658,7 @@ The current 15-species MVP is deliberately small — it fits in a free-tier Neo4
 - Kafka or SQS for streaming GTF parse results to Neo4j write workers
 - Incremental Ensembl release tracking (auto-detect new releases, re-ingest changed genes only)
 
-**Graph at scale** requires moving beyond AuraDB:
+**Graph at scale** requires moving beyond a single Neo4j Community server:
 - Neo4j Enterprise with read replicas for query load balancing
 - Or migrate to AWS Neptune (managed) or TigerGraph (distributed native graph)
 - Graph sharding strategies: partition by kingdom, by chromosome, by functional class
@@ -859,7 +861,7 @@ The MVP demonstrates:
 
 3. **Accessibility**: The natural language interface with persona-adaptive explanations makes the platform useful to researchers, students, and industry stakeholders simultaneously.
 
-4. **Scalability**: Every component has a clear scaling path — from 15 species to 1,000 to pan-genome; from Claude API to fine-tuned Bio-LLM; from AuraDB to distributed Neo4j.
+4. **Scalability**: Every component has a clear scaling path: from 15 species to 1,000 to pan-genome; from Claude API to fine-tuned Bio-LLM; from a single Neo4j Community server to distributed Neo4j.
 
 5. **Extensibility**: The Bio-Dictionary, graph schema, and agent workflow are all designed for extension — new species, new data types, new query concepts require minimal code changes.
 
