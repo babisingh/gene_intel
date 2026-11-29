@@ -12,7 +12,9 @@ Prevents Agent A from executing Cypher that:
 
 It also quotes integer taxon IDs (g.species_taxon = 9606 becomes
 g.species_taxon = '9606'), because the graph stores taxon IDs as strings and
-an integer never matches them. validate_cypher returns the rewritten query.
+an integer never matches them, and it drops the arrow from CO_LOCATED_WITH
+relationships, because each pair of neighbours has one, pointing from the gene
+that starts first. validate_cypher returns the rewritten query.
 
 This is NOT a full Cypher parser — it's a targeted safety net using regex.
 A real Cypher AST parser would be overkill for MVP.
@@ -89,6 +91,27 @@ _OPAQUE_RE = re.compile(
 )
 _HIDDEN = "\x00"
 
+
+def _rewrite_outside_opaque_text(cypher: str, rewrite) -> str:
+    """
+    Run rewrite on the query with its string literals, quoted identifiers and
+    comments hidden, then put them back, so nothing inside them changes. A
+    query that already holds the placeholder character comes back unchanged.
+    """
+    if _HIDDEN in cypher:
+        return cypher
+
+    hidden: list[str] = []
+
+    def hide(match: re.Match) -> str:
+        hidden.append(match.group(0))
+        return _HIDDEN
+
+    text = rewrite(_OPAQUE_RE.sub(hide, cypher))
+    restore = iter(hidden)
+    return re.sub(_HIDDEN, lambda _: next(restore), text)
+
+
 _TAXON_KEY = "(?:" + "|".join(TAXON_ID_PROPERTIES) + ")"
 _TAXON_PROP = r"\b[A-Za-z_]\w*\s*\.\s*" + _TAXON_KEY + r"\b"   # g.species_taxon
 _INTEGER = r"(?<![\w.'])\d+(?![\w.'])"                          # 9606, not 9606.5
@@ -121,16 +144,6 @@ def normalise_taxon_literals(cypher: str) -> str:
     toInteger(g.species_taxon) = 9606 already works, and a computed list
     is left as it is.
     """
-    if _HIDDEN in cypher:
-        return cypher
-
-    hidden: list[str] = []
-
-    def hide(match: re.Match) -> str:
-        hidden.append(match.group(0))
-        return _HIDDEN
-
-    text = _OPAQUE_RE.sub(hide, cypher)
     quoted = 0
 
     def quote(match: re.Match) -> str:
@@ -147,15 +160,57 @@ def normalise_taxon_literals(cypher: str) -> str:
         quoted += len(re.findall(r"\d+", items))
         return match.group("pre") + re.sub(r"\d+", r"'\g<0>'", items) + "]"
 
-    for pattern in _TAXON_COMPARISONS:
-        text = pattern.sub(quote, text)
-    text = _TAXON_IN_LIST_RE.sub(quote_items, text)
+    def rewrite(text: str) -> str:
+        for pattern in _TAXON_COMPARISONS:
+            text = pattern.sub(quote, text)
+        return _TAXON_IN_LIST_RE.sub(quote_items, text)
 
+    result = _rewrite_outside_opaque_text(cypher, rewrite)
     if quoted:
         logger.info("Quoted %d integer taxon ID literal(s) in generated Cypher", quoted)
+    return result
 
-    restore = iter(hidden)
-    return re.sub(_HIDDEN, lambda _: next(restore), text)
+
+# ── Neighbour links have no direction ────────────────────────────────────────
+# Each pair of neighbouring genes has one CO_LOCATED_WITH relationship, which
+# points from the gene that starts first on the chromosome (the direction
+# neighborhood_builder.py gives it), so a pattern with an arrow finds only the
+# neighbours on one side. On 2026-11-29 Agent A wrote
+# (g)-[r:CO_LOCATED_WITH]->(n:Gene) for the example search for homeobox genes
+# next to another homeobox gene, and it returned 140 of the 199 genes.
+
+# -[r:CO_LOCATED_WITH]->, <-[:CO_LOCATED_WITH {distance_bp: 500}]-,
+# -[:CO_LOCATED_WITH*1..2]->, and the same without an arrow. A relationship
+# that may also be another type, as in [:CO_LOCATED_WITH|HAS_DOMAIN], does not
+# match.
+_NEIGHBOUR_LINK_RE = re.compile(
+    r"(?P<left><\s*)?-\s*\[(?P<body>\s*(?:[A-Za-z_]\w*\s*)?:\s*CO_LOCATED_WITH\b[^\[\]|]*)\]\s*-(?P<right>\s*>)?"
+)
+
+
+def undirect_neighbour_links(cypher: str) -> str:
+    """
+    Drop the arrow from CO_LOCATED_WITH relationships:
+
+        (g)-[r:CO_LOCATED_WITH]->(n:Gene)  ->  (g)-[r:CO_LOCATED_WITH]-(n:Gene)
+        (g)<-[:CO_LOCATED_WITH]-(n:Gene)   ->  (g)-[:CO_LOCATED_WITH]-(n:Gene)
+
+    Text inside string literals, quoted identifiers and comments is not
+    touched, and other relationships keep their arrows.
+    """
+    dropped = 0
+
+    def drop_arrow(match: re.Match) -> str:
+        nonlocal dropped
+        if not (match.group("left") or match.group("right")):
+            return match.group(0)
+        dropped += 1
+        return f"-[{match.group('body')}]-"
+
+    result = _rewrite_outside_opaque_text(cypher, lambda text: _NEIGHBOUR_LINK_RE.sub(drop_arrow, text))
+    if dropped:
+        logger.info("Dropped the arrow from %d CO_LOCATED_WITH relationship(s) in generated Cypher", dropped)
+    return result
 
 
 def validate_cypher(cypher: str) -> dict:
@@ -163,9 +218,10 @@ def validate_cypher(cypher: str) -> dict:
     Returns: {"valid": bool, "error": str | None, "cypher": str}
 
     "cypher" is the query to run: the input with integer taxon IDs quoted by
-    normalise_taxon_literals. The checks below run on that text.
+    normalise_taxon_literals and the arrows dropped from CO_LOCATED_WITH by
+    undirect_neighbour_links. The checks below run on that text.
     """
-    cypher = normalise_taxon_literals(cypher)
+    cypher = undirect_neighbour_links(normalise_taxon_literals(cypher))
     return {**_check(cypher), "cypher": cypher}
 
 
