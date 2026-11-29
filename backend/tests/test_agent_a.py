@@ -326,3 +326,10 @@ def test_conserved_neighbourhoods_compare_species_through_gene_names():
     assert "g1.species_taxon <> g2.species_taxon" in entry["cypher_where"]
     assert "toUpper(g2.name) = toUpper(g1.name)" in entry["cypher_where"]
     assert "toUpper(n2.name) = toUpper(n1.name)" in entry["cypher_where"]
+
+
+def test_the_prompt_says_to_name_the_gene_of_a_conserved_neighbourhood():
+    """Without a named gene the fragment compares every pair of neighbours in the graph."""
+    line = next(line for line in build_system_prompt().splitlines()
+                if line.startswith("- 'conserved neighbourhood': "))
+    assert "always name the gene, as in g1.name = 'INS'" in line

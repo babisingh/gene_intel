@@ -132,7 +132,8 @@ BIO_DICTIONARY = {
     "conserved neighbourhood": {
         "description": (
             "A gene whose neighbour in one species is also its neighbour in another, "
-            "matched by gene name because CO_LOCATED_WITH links genes of one species only"
+            "matched by gene name because CO_LOCATED_WITH links genes of one species only; "
+            "always name the gene, as in g1.name = 'INS', or every pair of neighbours is compared"
         ),
         "cypher_match": "MATCH (g1:Gene)-[:CO_LOCATED_WITH]-(n1:Gene), (g2:Gene)-[:CO_LOCATED_WITH]-(n2:Gene)",
         "cypher_where": (
