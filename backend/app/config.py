@@ -18,7 +18,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Neo4j AuraDB
+    # Neo4j: a local Neo4j 5 in development; in production the neo4j service
+    # on Railway, reached with a bolt:// URI over Railway's private network
     neo4j_uri: str = Field(default="bolt://localhost:7687")
     neo4j_user: str = Field(default="neo4j")
     neo4j_password: str = Field(default="password")

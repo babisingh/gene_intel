@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 """
-Neo4j AuraDB driver singleton.
+Neo4j driver singleton.
+
+In production NEO4J_URI is a bolt:// URI of the neo4j service on Railway,
+over Railway's private network (graphdb/README.md); in development it is a
+local Neo4j 5 (see .env.example).
 
 Creates a single driver instance at application startup and reuses it
 for all queries. The driver manages an internal connection pool.

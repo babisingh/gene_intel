@@ -18,8 +18,9 @@ import type { GeneCluster, GeneClusters as GeneClustersData } from '../../utils/
 import { isUnnamed } from '../../utils/familyGrid'
 import { useSearchStore } from '../../store/searchStore'
 import { useUiStore } from '../../store/uiStore'
-import { GeneTipBody, TipBox, count, displayName, placeTip, shorten } from '../GeneTip'
-import type { TipPlace } from '../GeneTip'
+import { GeneTipBody, TipBox } from '../GeneTip'
+import { count, displayName, placeTip, shorten } from '../../utils/geneTip'
+import type { TipPlace } from '../../utils/geneTip'
 import { LegendItem } from '../LegendItem'
 
 const LABEL_WIDTH = 200
