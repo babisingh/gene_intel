@@ -5,72 +5,90 @@
 
 import type { DiscoveryChip } from '../../types'
 
+// Each query was run on the live site on 2026-11-29 and returned the genes in
+// its comment, which is what the graph holds for it: every query stays under
+// the 300-gene LIMIT, so its answer is complete. Naming the Pfam domain keeps
+// Agent A from guessing one. The earlier buttons were declined by Claude, came
+// back empty (gene names matched as words, a KEGG source no domain has),
+// returned a count instead of genes, or failed when Neo4j rejected the query.
 export const DISCOVERY_CHIPS: DiscoveryChip[] = [
-  // ── CROSS-SPECIES FUNCTIONAL TWINS ──
+  // ── CROSS-SPECIES ──
   {
-    label: 'GLP-1 functional twins',
-    query: 'Find functional twins of GLP-1 with glucagon domains near a protease in all species',
+    // 38 genes in 6 vertebrates
+    label: 'Glucagon family across species',
+    query: 'Find genes with the glucagon peptide hormone domain (Pfam PF00123) in all species',
     category: 'cross-species',
   },
   {
-    label: 'Insulin structural twins',
-    query: 'Find structural twins of insulin across plants, fungi and animals',
+    // 60 genes in 8 animals, none in plants or fungi
+    label: 'Insulin family across animals',
+    query: 'Find insulin/IGF/relaxin family genes (Pfam PF00049) in all species',
     category: 'cross-species',
   },
   {
+    // 283 genes: human 138, chimpanzee 145
     label: 'Human vs chimp kinases',
-    query: 'Compare kinase genes between human and chimpanzee — show differences',
+    query: 'Compare tyrosine kinase genes (Pfam PF07714) between human and chimpanzee',
     category: 'cross-species',
   },
 
   // ── DRUG DISCOVERY ──
   {
-    label: 'Drug-like peptides near proteases',
-    query: 'Find drug-like peptides co-located with cutting enzymes across all species',
+    // 290 genes
+    label: 'Human GPCR drug targets',
+    query: 'Find G protein-coupled receptor genes (Pfam PF00001) in human',
     category: 'drug-discovery',
   },
   {
-    label: 'Novel protease targets',
-    query: 'Show uncharacterized genes with protease domains in zebrafish and human',
+    // 204 to 220 genes, depending on the name pattern Agent A writes
+    label: 'Novel target candidates',
+    query: 'Show uncharacterized human genes, named like C9orf72 or CXorf38, that carry known protein domains',
     category: 'drug-discovery',
   },
   {
-    label: 'Bacterial enzyme diversity',
-    query: 'Find all unique metabolic enzyme domains in E. coli not found in yeast',
+    // 11 genes: 5 penicillin-binding proteins and 6 Mur ligases; no human gene has either domain
+    label: 'Antibiotic targets in E. coli',
+    query: 'Find E. coli penicillin-binding proteins (Pfam PF00905) and Mur ligases (Pfam PF08245), cell wall enzymes that human cells lack',
     category: 'drug-discovery',
   },
 
   // ── EVOLUTION ──
   {
-    label: 'Most conserved neighbourhoods',
-    query: 'Which species has the most conserved gene neighbourhood for pigment genes?',
+    // 199 genes: Hox and Dlx clusters (mouse 70, zebrafish 67, human 50, fly 12)
+    label: 'Conserved Hox clusters',
+    query: 'Find homeobox genes (Pfam PF00046) in human, mouse, zebrafish and fruit fly that have another homeobox gene as a neighbour',
     category: 'evolution',
   },
   {
+    // 132 genes: moss 77, green alga 36, rice 19
     label: 'Photosynthesis across kingdoms',
-    query: 'Compare photosynthesis genes between green alga, moss and rice',
+    query: 'Compare light-harvesting chlorophyll a/b binding genes (Pfam PF00504) between green alga, moss and rice',
     category: 'evolution',
   },
   {
+    // 223 genes, most in human (40) and zebrafish (39)
     label: 'Complex splicing champions',
-    query: 'Which species has the most genes with over 10 exons?',
+    query: 'Show genes with more than 80 exons in all species',
     category: 'evolution',
   },
 
   // ── GENE STRUCTURE ──
   {
+    // 68 genes, among them MYC, CLOCK, ASCL1 and the HES, HEY and ID genes
     label: 'UTR-heavy regulators',
-    query: 'Find UTR-heavy genes near transcription factors in Arabidopsis',
+    query: 'Find human basic helix-loop-helix transcription factor genes (Pfam PF00010) whose UTRs are longer than their coding sequence',
     category: 'structure',
   },
   {
+    // 42 of the 54 ribosomal protein genes
     label: 'Bacterial compact genes',
-    query: 'Show compact genes under 500bp in E. coli with metabolic domains',
+    query: 'Show compact E. coli ribosomal protein genes under 500 bp (names starting with rpl, rpm or rps)',
     category: 'structure',
   },
   {
+    // 35 genes: GABA-A, glycine, nicotinic and 5-HT3 receptor subunits
     label: 'Xenopus splicing complexity',
-    query: 'Find Xenopus tropicalis genes with complex splicing near neurotransmitter domains',
+    query: 'Find Xenopus tropicalis genes that carry a neurotransmitter-gated ion channel domain (Pfam PF02931) and have more than 8 exons',
     category: 'structure',
   },
 ]

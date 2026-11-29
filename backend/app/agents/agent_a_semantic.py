@@ -67,11 +67,18 @@ Species in the graph ('taxon ID': common name (scientific name)):
 
 ## Rules
 1. Always RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species
+   d must be bound before the RETURN: if the query does not already MATCH (g)-[:HAS_DOMAIN]->(d:Domain),
+   add OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) just before the RETURN.
+   Bind every relationship you filter on, as in MATCH (g)-[r:CO_LOCATED_WITH]-(n:Gene) WHERE r.distance_bp < 5000
 2. Always LIMIT results to 300 unless the user specifies otherwise
 3. Use only property names from the Valid Gene Properties list above
 4. Filter by species with quoted taxon IDs: WHERE g.species_taxon = '9606' for one species, WHERE g.species_taxon IN ['9606', '10090'] for several
 5. Prefer MATCH + WHERE over complex sub-queries for readability
 6. Output ONLY the Cypher query — no explanation, no markdown, no backticks
+7. Put every condition in a MATCH or in the WHERE right after a MATCH, never on an OPTIONAL MATCH:
+   an OPTIONAL MATCH keeps the genes it does not match, so a WHERE or {{property: value}} on it filters nothing
+8. Each row is one gene, and collect() already lists each gene once. Never compare two genes' IDs
+   (as in g.gene_id < n.gene_id) to drop duplicate pairs: that drops genes from the answer
 """
 
 
@@ -117,8 +124,8 @@ def generate_cypher(nl_query: str, retry_context: str = "") -> dict:
     user_message = nl_query
     if retry_context:
         user_message += (
-            f"\n\nPrevious attempt failed validation: {retry_context}"
-            "\nPlease fix and retry."
+            f"\n\nYour previous query failed: {retry_context}"
+            "\nPlease fix it and reply with the corrected query only."
         )
 
     response = client.messages.create(
@@ -142,9 +149,14 @@ def generate_cypher(nl_query: str, retry_context: str = "") -> dict:
     return {"cypher": cypher, "success": True, "error": None}
 
 
-def generate_cypher_with_retry(nl_query: str, max_retries: int = 2) -> dict:
-    """Wraps generate_cypher with up to max_retries revision attempts."""
-    result = generate_cypher(nl_query)
+def generate_cypher_with_retry(nl_query: str, max_retries: int = 2, retry_context: str = "") -> dict:
+    """
+    Wraps generate_cypher with up to max_retries revision attempts.
+
+    retry_context, when given, says why an earlier query failed: graph_workflow
+    passes the error when Neo4j rejected the query that this returned before.
+    """
+    result = generate_cypher(nl_query, retry_context=retry_context)
     for _ in range(max_retries):
         if result["success"]:
             return result

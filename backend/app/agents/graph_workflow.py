@@ -12,6 +12,11 @@ failed_step naming the step, and api/search.py turns that into an error status.
 If Claude declines the question in step 1, the run ends the same way, with
 DECLINED_MESSAGE as the error.
 
+If Neo4j rejects the query itself (a Neo.ClientError.Statement error, such as
+a variable the query never bound), step 1 runs once more with the error, and
+step 2 runs the corrected query. Other failures, such as an unreachable
+database, are not retried.
+
 If step 2 finds no genes, step 3 does not call Claude: the explanation is
 NO_RESULTS_MESSAGE, or NO_DOMAINS_MESSAGE when the query needs protein domains
 and the database has none loaded.
@@ -25,6 +30,7 @@ Connected to:
 
 from typing import TypedDict, Optional, List
 from langgraph.graph import StateGraph, END
+from neo4j.exceptions import ClientError
 import logging
 import re
 
@@ -60,6 +66,17 @@ NO_DOMAINS_MESSAGE = (
 # A query that needs domain annotations.
 _USES_DOMAINS = re.compile(r"HAS_DOMAIN|:\s*Domain\b")
 
+# How often a query that Neo4j rejected goes back to Agent A. On 2026-11-29
+# two of the twelve example buttons failed with a 502 this way ("Variable `d`
+# not defined", "Variable `r` not defined") and worked on another run.
+MAX_REJECTED_QUERY_RETRIES = 1
+
+
+def is_rejected_query(exc: Exception) -> bool:
+    """True when Neo4j refused the query itself, which a rewrite can fix."""
+    code = getattr(exc, "code", None) or ""
+    return isinstance(exc, ClientError) and code.startswith("Neo.ClientError.Statement.")
+
 
 class SearchState(TypedDict):
     # Inputs
@@ -74,6 +91,9 @@ class SearchState(TypedDict):
     edges: List[dict]
     # {domain_id: name} for the domains Agent C's prompt mentions; None if not looked up
     domain_names: dict | None
+    # Why Neo4j rejected Agent A's last query, for its next try; None before that
+    retry_context: str | None
+    rejected_queries: int
     # Output
     explanation: str
     success: bool
@@ -92,7 +112,7 @@ def agent_a_node(state: SearchState) -> SearchState:
         query += f"\nRestrict results to species with taxon_ids: {taxon_list}"
 
     try:
-        result = generate_cypher_with_retry(query)
+        result = generate_cypher_with_retry(query, retry_context=state.get("retry_context") or "")
     except LLMRefusalError:
         # Not asked again: the same question would most likely be declined again.
         logger.warning("Agent A: Claude declined the question (stop_reason=refusal)")
@@ -140,6 +160,16 @@ def neo4j_node(state: SearchState, driver) -> SearchState:
                 "missing_data": missing_data, "domain_names": names}
     except Exception as exc:
         logger.error("Neo4j execution error: %s", exc)
+        rejected = state.get("rejected_queries") or 0
+        if is_rejected_query(exc) and rejected < MAX_REJECTED_QUERY_RETRIES:
+            logger.warning("Neo4j rejected the query; asking Agent A to fix it")
+            message = getattr(exc, "message", None) or str(exc)
+            return {
+                **state,
+                "cypher": None,
+                "retry_context": f"Neo4j rejected it with: {message}\nThe query was:\n{state['cypher']}",
+                "rejected_queries": rejected + 1,
+            }
         return {
             **state,
             "raw_results": [],
@@ -192,6 +222,19 @@ def continue_unless_failed(next_node: str):
     return route
 
 
+def after_neo4j(state: SearchState) -> str:
+    """
+    Edge condition after the Neo4j step: end the run if it failed, go back to
+    Agent A if Neo4j rejected the query and a retry is left (neo4j_node then
+    clears cypher and sets retry_context), else go on to Agent C.
+    """
+    if state.get("failed_step"):
+        return END
+    if state.get("cypher") is None and state.get("retry_context"):
+        return "agent_a"
+    return "agent_c"
+
+
 def build_workflow(driver):
     """
     Build and return a compiled LangGraph workflow.
@@ -207,7 +250,7 @@ def build_workflow(driver):
 
     graph.set_entry_point("agent_a")
     graph.add_conditional_edges("agent_a", continue_unless_failed("neo4j"), ["neo4j", END])
-    graph.add_conditional_edges("neo4j", continue_unless_failed("agent_c"), ["agent_c", END])
+    graph.add_conditional_edges("neo4j", after_neo4j, ["agent_a", "agent_c", END])
     graph.add_edge("agent_c", END)
 
     return graph.compile()
@@ -236,6 +279,8 @@ async def run_search(
         "raw_results": [],
         "edges": [],
         "domain_names": None,
+        "retry_context": None,
+        "rejected_queries": 0,
         "explanation": "",
         "success": False,
         "error": None,

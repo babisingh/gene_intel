@@ -172,6 +172,34 @@ def species_names(monkeypatch):
     monkeypatch.setattr(search_queries, "_species_name_cache", {"9606": "Homo sapiens"})
 
 
+# A query whose RETURN uses d without binding it, as Claude wrote for the
+# kinase button on 2026-11-29
+UNBOUND_CYPHER = (
+    "MATCH (g:Gene) WHERE g.species_taxon = '9606' "
+    "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, "
+    "g.species_taxon as species LIMIT 10"
+)
+
+
+def unbound_variable_error() -> Neo4jError:
+    """What Neo4j answered to that query, abbreviated."""
+    return Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Statement.SyntaxError",
+        message="Variable `d` not defined (line 1, column 79 (offset: 78))",
+    )
+
+
+class RejectsFirstQuerySession(FakeSession):
+    """Rejects the first query it gets, and answers later ones with the records."""
+
+    def run(self, query, **params):
+        if not self.queries:
+            self.queries.append(query)
+            self.params.append(params)
+            raise unbound_variable_error()
+        return super().run(query, **params)
+
+
 async def run_workflow(driver):
     return await graph_workflow.run_search(
         nl_query=QUERY,
@@ -349,6 +377,53 @@ def test_domain_names_asks_once_for_the_distinct_ids():
     assert names == {"Pfam:PF00051": "Kringle domain"}
     assert len(session.queries) == 1
     assert session.params[0] == {"ids": ["Pfam:PF00051", "Pfam:PF99999"]}
+
+
+async def test_a_query_neo4j_rejects_goes_back_to_agent_a_once(agent_a, agent_c):
+    """
+    2026-11-29: the kinase and UTR-heavy example buttons answered 502,
+    because Claude's query used a variable it never bound, and worked on
+    another run. Agent A gets one more try, with Neo4j's error and the query.
+    """
+    agent_a.side_effect = [
+        {"cypher": UNBOUND_CYPHER, "success": True, "error": None},
+        {"cypher": CYPHER, "success": True, "error": None},
+    ]
+    driver = FakeDriver()
+    driver.fake_session = RejectsFirstQuerySession(records=[BRCA2_RECORD])
+
+    state = await run_workflow(driver)
+
+    assert state["success"] is True
+    assert state["failed_step"] is None
+    assert state["cypher"] == CYPHER
+    assert [gene["name"] for gene in state["raw_results"]] == ["BRCA2"]
+    assert driver.fake_session.queries == [UNBOUND_CYPHER, CYPHER]
+    assert agent_a.call_count == 2
+    assert agent_a.call_args_list[0].kwargs["retry_context"] == ""
+    context = agent_a.call_args_list[1].kwargs["retry_context"]
+    assert "Variable `d` not defined" in context
+    assert UNBOUND_CYPHER in context
+    agent_c.assert_called_once()
+
+
+async def test_a_query_neo4j_rejects_twice_ends_the_run(agent_a, agent_c):
+    state = await run_workflow(FakeDriver(error=unbound_variable_error()))
+
+    assert state["success"] is False
+    assert state["failed_step"] == "neo4j"
+    assert "Variable `d` not defined" in state["error"]
+    assert agent_a.call_count == 2
+    agent_c.assert_not_called()
+
+
+async def test_an_unreachable_database_is_not_retried(agent_a, agent_c):
+    state = await run_workflow(FakeDriver(error=ServiceUnavailable("Couldn't connect to neo4j:7687")))
+
+    assert state["success"] is False
+    assert state["failed_step"] == "neo4j"
+    assert agent_a.call_count == 1
+    agent_c.assert_not_called()
 
 
 def test_domain_names_without_ids_asks_nothing():

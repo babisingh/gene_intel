@@ -179,3 +179,58 @@ def test_a_declined_question_raises_after_one_call():
             generate_cypher_with_retry("a question Claude declines")
 
     assert mock_client.messages.create.call_count == 1
+
+
+def test_system_prompt_says_how_to_bind_d_when_no_domain_is_matched():
+    """On 2026-11-29 a query that matched no domain still returned
+    collect(DISTINCT d.domain_id), as Rule 1 asks, and Neo4j rejected it:
+    "Variable `d` not defined"."""
+    prompt = build_system_prompt()
+    assert "add OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) just before the RETURN" in prompt
+    assert "MATCH (g)-[r:CO_LOCATED_WITH]-(n:Gene) WHERE r.distance_bp < 5000" in prompt
+
+
+def test_generate_cypher_with_retry_tells_claude_why_the_last_query_failed():
+    valid = "MATCH (g:Gene) RETURN g as gene, [] as domains, g.species_taxon as species LIMIT 10"
+    with patch("app.agents.agent_a_semantic.client") as mock_client:
+        mock_client.messages.create.return_value = _make_mock_response(valid)
+        result = generate_cypher_with_retry(
+            "Find genes", retry_context="Neo4j rejected it with: Variable `d` not defined"
+        )
+
+    assert result["success"] is True
+    assert mock_client.messages.create.call_count == 1
+    sent = mock_client.messages.create.call_args.kwargs["messages"][0]["content"]
+    assert sent.startswith(
+        "Find genes\n\nYour previous query failed: Neo4j rejected it with: Variable `d` not defined"
+    )
+
+
+def test_system_prompt_says_an_optional_match_filters_nothing():
+    """On 2026-11-29 a search for Xenopus genes put its filters in a WHERE on
+    an OPTIONAL MATCH and returned 300 human genes, and a search for homeobox
+    neighbours kept only the gene with the lower ID of each pair."""
+    prompt = build_system_prompt()
+    assert "never on an OPTIONAL MATCH" in prompt
+    assert "a WHERE or {property: value} on it filters nothing" in prompt
+    assert "Never compare two genes' IDs" in prompt
+
+
+def test_a_filter_on_an_optional_match_is_sent_back_to_claude():
+    filtered = (
+        "MATCH (g:Gene) OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) WHERE g.species_taxon = '8364' "
+        "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species LIMIT 300"
+    )
+    fixed = (
+        "MATCH (g:Gene) WHERE g.species_taxon = '8364' OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) "
+        "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species LIMIT 300"
+    )
+    with patch("app.agents.agent_a_semantic.client") as mock_client:
+        mock_client.messages.create.side_effect = [_make_mock_response(filtered), _make_mock_response(fixed)]
+        result = generate_cypher_with_retry("Xenopus genes")
+
+    assert result == {"cypher": fixed, "success": True, "error": None}
+    retry = mock_client.messages.create.call_args_list[1].kwargs["messages"][0]["content"]
+    assert retry.startswith(
+        "Xenopus genes\n\nYour previous query failed: A WHERE or {property: value} on an OPTIONAL MATCH"
+    )

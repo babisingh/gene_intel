@@ -8,6 +8,7 @@ Prevents Agent A from executing Cypher that:
   - References hallucinated property names (e.g. g.sequence_length)
   - Contains destructive operations (DELETE, DROP, SET on schema)
   - Exceeds safe LIMIT bounds
+  - Filters on an OPTIONAL MATCH, which remove no genes
 
 It also quotes integer taxon IDs (g.species_taxon = 9606 becomes
 g.species_taxon = '9606'), because the graph stores taxon IDs as strings and
@@ -40,6 +41,23 @@ FORBIDDEN_PATTERNS = [
     (r"\bCREATE\b", "CREATE operations not allowed in search queries"),
     (r"\bMERGE\b",  "MERGE operations not allowed in search queries"),
 ]
+
+# A WHERE or a {property: value} map on an OPTIONAL MATCH removes no rows: a
+# row it does not match is kept, with nulls. Agent A uses OPTIONAL MATCH to
+# list each gene's domains, and on 2026-11-29 it put the species filter in a
+# WHERE on it, so a search for Xenopus genes returned 300 human genes. The
+# OPTIONAL MATCH ends at the next clause keyword; a WHERE or "{" before that
+# belongs to it.
+_OPTIONAL_MATCH_FILTER_RE = re.compile(
+    r"\bOPTIONAL\s+MATCH\b(?:(?!\b(?:MATCH|WITH|RETURN|UNWIND|CALL|UNION)\b)[^{])*?(?:\bWHERE\b|\{)",
+    re.IGNORECASE | re.DOTALL,
+)
+OPTIONAL_MATCH_FILTER_ERROR = (
+    "A WHERE or {property: value} on an OPTIONAL MATCH removes no genes, because an "
+    "OPTIONAL MATCH keeps the genes it does not match. Put every condition in a MATCH "
+    "or in the WHERE right after a MATCH, and use OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain), "
+    "with no filter, just before the RETURN, only to list each gene's domains."
+)
 
 ALL_ALLOWED_PROPS = (
     ALLOWED_GENE_PROPERTIES
@@ -195,5 +213,10 @@ def _check(cypher: str) -> dict:
                 f"Allowed: {sorted(ALL_ALLOWED_PROPS)}"
             ),
         }
+
+    # 6. No filter on an OPTIONAL MATCH; keywords inside strings and comments
+    # do not count
+    if _OPTIONAL_MATCH_FILTER_RE.search(_OPAQUE_RE.sub("''", cypher)):
+        return {"valid": False, "error": OPTIONAL_MATCH_FILTER_ERROR}
 
     return {"valid": True, "error": None}
