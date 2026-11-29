@@ -17,6 +17,7 @@ Connected to:
 """
 
 import logging
+import re
 from collections import Counter
 from typing import Optional
 
@@ -31,12 +32,34 @@ client = Anthropic(api_key=settings.anthropic_api_key)
 # How many of a search's genes Agent C's prompt lists, one line each.
 GENES_IN_PROMPT = 20
 
+# How many of each listed gene's domains the line shows.
+DOMAINS_PER_GENE = 5
+
+# A domain ID as the graph stores it, such as Pfam:PF00069 or InterPro:IPR000719.
+DOMAIN_ID = re.compile(r"\b(?:Pfam:PF\d{5}|InterPro:IPR\d{6})\b")
+
 # Explanations that reached agent_llm_max_tokens (2048) ran to 720 to 820
 # words, and one stopped mid-sentence (2026-11-29), so ask for well under that.
 LENGTH_INSTRUCTION = """
     Keep the whole answer under 500 words. Replies stop at a fixed length and a
     longer answer loses its ending, so pick the most telling genes and findings
     rather than covering every one.
+"""
+
+# A live explanation (2026-11-29) said PsbR was absent in the green alga
+# because the search had not found it (the alga has a PsbR gene), guessed
+# what the unlisted genes were, and named domains from their IDs, wrongly:
+# Pfam:PF00016 and PF00051 (RuBisCO large chain, Kringle) as "likely
+# chlorophyll-binding".
+RESULTS_INSTRUCTION = """
+    The results hold only what the query matched. A gene or domain missing from
+    them is not evidence that a species lacks it: do not say a species lacks
+    something because the results do not show it. Say nothing about the genes
+    that are not listed beyond their species counts.
+"""
+DOMAIN_NAMES_INSTRUCTION = """
+    Name each protein domain as this prompt names it, and do not guess what a
+    domain is from its ID.
 """
 
 # Ends an explanation that Claude stopped at max_tokens.
@@ -69,7 +92,7 @@ PERSONA_INSTRUCTIONS = {
         - Include exact gene IDs, taxon IDs, domain accessions (Pfam/InterPro/GO/KEGG),
           chromosomal coordinates, and strand orientation where available
         - Note data quality caveats: transcript support level, annotation completeness,
-          BioMart domain coverage gaps
+          domain annotation coverage gaps
         - Format with markdown headings: ## Summary | ## Key Findings | ## Technical Details | ## Caveats
         - When the Cypher query is provided, briefly explain its logic after presenting results
     """,
@@ -81,6 +104,7 @@ def explain_results(
     cypher_query: str,
     results: list,
     persona: str = "student",
+    domain_names: dict | None = None,
 ) -> str:
     """
     Parameters:
@@ -88,6 +112,8 @@ def explain_results(
       cypher_query: The Cypher Agent A generated (shown to researcher persona)
       results:     List of Neo4j result dicts from the search
       persona:     "business" | "student" | "researcher"
+      domain_names: {domain_id: name} for domains_mentioned(results, cypher_query),
+                   from the graph; None if they were not looked up
 
     Returns: the explanation in Markdown, ending with CUT_OFF_NOTE when
     Claude's reply was cut off at max_tokens
@@ -102,6 +128,8 @@ def explain_results(
     You are Agent C of the Gene-Intel Discovery Engine.
     {persona_instruction}
     {LENGTH_INSTRUCTION}
+    {RESULTS_INSTRUCTION}
+    {DOMAIN_NAMES_INSTRUCTION}
     """
 
     user_message = (
@@ -111,6 +139,10 @@ def explain_results(
         f"{listing_intro(len(shown), len(results))}\n\n"
         f"{format_results_for_llm(shown)}\n\n"
     )
+
+    mentioned = domains_mentioned(results, cypher_query)
+    if domain_names is not None and mentioned:
+        user_message += f"{domain_glossary(mentioned, domain_names)}\n\n"
 
     if persona == "researcher":
         user_message += f"The Cypher query used was:\n{cypher_query}\n\n"
@@ -131,7 +163,10 @@ def explain_single_gene(gene_data: dict, persona: str = "student") -> str:
     """Generate an explanation for a single gene detail view."""
     gene_name = gene_data.get("name", "unknown")
     species_name = gene_data.get("species_name", "unknown species")
-    domains = ", ".join(gene_data.get("domains", [])[:10]) or "none annotated"
+    names = gene_data.get("domain_names")
+    domains = ", ".join(
+        named_domain(d, names) for d in gene_data.get("domains", [])[:10]
+    ) or "none annotated"
 
     persona_instruction = PERSONA_INSTRUCTIONS.get(persona, PERSONA_INSTRUCTIONS["student"])
 
@@ -139,6 +174,7 @@ def explain_single_gene(gene_data: dict, persona: str = "student") -> str:
     You are Agent C of the Gene-Intel Discovery Engine.
     {persona_instruction}
     Keep the explanation to 2–3 paragraphs.
+    {DOMAIN_NAMES_INSTRUCTION}
     """
 
     user_message = (
@@ -173,7 +209,7 @@ def format_results_for_llm(results: list) -> str:
     lines = []
     summed = False
     for r in results:
-        domains = ", ".join(r.get("domains", [])[:5]) or "none"
+        domains = ", ".join(r.get("domains", [])[:DOMAINS_PER_GENE]) or "none"
         label = gene_values_label(r)
         summed = summed or label == SUMMED_LABEL
         cds = f"CDS: {r.get('cds_length')} bp ({label})" if label else "CDS: not available"
@@ -239,6 +275,37 @@ def listing_intro(shown: int, total: int) -> str:
         f"other {total - shown} are not listed: say nothing about them beyond "
         "the species counts above."
     )
+
+
+def domains_mentioned(results: list, cypher_query: str) -> list:
+    """
+    The domain IDs that Agent C's prompt for these results mentions, in order
+    of first appearance: those the query names, then those of the listed
+    genes. graph_workflow looks up their names before Agent C runs.
+    """
+    ids = dict.fromkeys(DOMAIN_ID.findall(cypher_query or ""))
+    for r in results[:GENES_IN_PROMPT]:
+        ids.update(dict.fromkeys((r.get("domains") or [])[:DOMAINS_PER_GENE]))
+    return list(ids)
+
+
+def domain_glossary(domain_ids: list, names: dict) -> str:
+    """The names of these domains, one line each, as the graph's Domain nodes give them."""
+    lines = ["Names of the protein domains the search looked for or the genes above carry, "
+             "from the graph:"]
+    for domain_id in domain_ids:
+        if domain_id not in names:
+            name = "not in the graph"
+        else:
+            name = names[domain_id] or "no name in the graph"
+        lines.append(f"- {domain_id}: {name}")
+    return "\n".join(lines)
+
+
+def named_domain(domain_id: str, names: dict | None) -> str:
+    """A domain ID with its name from the graph, such as "Pfam:PF00051 (Kringle domain)"."""
+    name = (names or {}).get(domain_id)
+    return f"{domain_id} ({name})" if name else domain_id
 
 
 def explanation_text(response) -> str:

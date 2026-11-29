@@ -81,6 +81,7 @@ class FakeSession:
         self.records = list(records)
         self.error = error
         self.queries = []
+        self.params = []
 
     def __enter__(self):
         return self
@@ -90,9 +91,51 @@ class FakeSession:
 
     def run(self, query, **params):
         self.queries.append(query)
+        self.params.append(params)
         if self.error is not None:
             raise self.error
         return list(self.records)
+
+
+# Names as graphdb/domains/names.tsv.gz gives them
+DOMAIN_NAMES = {
+    "Pfam:PF09103": "BRCA2, oligonucleotide/oligosaccharide-binding, domain 1",
+    "Pfam:PF00051": "Kringle domain",
+}
+NAMED_CYPHER = (
+    "MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain) "
+    "WHERE g.species_taxon = '9606' AND d.domain_id IN ['Pfam:PF09103', 'Pfam:PF00051'] "
+    "RETURN g AS gene, collect(DISTINCT d.domain_id) AS domains, "
+    "g.species_taxon AS species LIMIT 10"
+)
+BRCA2_WITH_DOMAINS = {**BRCA2_RECORD, "domains": ["Pfam:PF09103", "InterPro:IPR015252"]}
+
+
+class NamingSession(FakeSession):
+    """
+    Answers the domain name query from DOMAIN_NAMES, or raises names_error,
+    and every other query with the canned records.
+    """
+
+    def __init__(self, records=(), names_error=None):
+        super().__init__(records)
+        self.names_error = names_error
+
+    def run(self, query, **params):
+        if "d.description" not in query:
+            return super().run(query, **params)
+        self.queries.append(query)
+        self.params.append(params)
+        if self.names_error is not None:
+            raise self.names_error
+        return [{"domain_id": i, "description": DOMAIN_NAMES[i]}
+                for i in params["ids"] if i in DOMAIN_NAMES]
+
+
+def naming_driver(**session_args):
+    driver = FakeDriver()
+    driver.fake_session = NamingSession(**session_args)
+    return driver
 
 
 class FakeDriver:
@@ -260,6 +303,59 @@ def test_relationship_type_exists_reads_the_database_relationship_types():
     assert search_queries.relationship_type_exists(session, "CO_LOCATED_WITH") is True
     assert search_queries.relationship_type_exists(session, "HAS_DOMAIN") is False
     assert "db.relationshipTypes()" in session.queries[0]
+
+
+async def test_agent_c_gets_the_names_of_the_domains_its_prompt_mentions(agent_a, agent_c):
+    """
+    2026-11-29: given domain IDs only, Agent C called Pfam:PF00016 and
+    PF00051 (RuBisCO large chain, Kringle) "likely chlorophyll-binding".
+    The names of the domains in the query and the listed genes come from
+    the graph, in one query after the search.
+    """
+    agent_a.return_value = {"cypher": NAMED_CYPHER, "success": True, "error": None}
+    driver = naming_driver(records=[BRCA2_WITH_DOMAINS])
+
+    state = await run_workflow(driver)
+
+    assert state["success"] is True
+    assert state["explanation"] == EXPLANATION
+    assert agent_c.call_args.kwargs["domain_names"] == DOMAIN_NAMES
+    session = driver.fake_session
+    assert session.queries[0] == NAMED_CYPHER
+    assert "MATCH (d:Domain) WHERE d.domain_id IN $ids" in session.queries[-1]
+    assert session.params[-1] == {"ids": ["InterPro:IPR015252", "Pfam:PF00051", "Pfam:PF09103"]}
+
+
+async def test_a_failed_domain_name_lookup_does_not_fail_the_search(agent_a, agent_c, caplog):
+    agent_a.return_value = {"cypher": NAMED_CYPHER, "success": True, "error": None}
+    driver = naming_driver(records=[BRCA2_WITH_DOMAINS],
+                           names_error=ServiceUnavailable("Connection lost"))
+
+    state = await run_workflow(driver)
+
+    assert state["success"] is True
+    assert state["failed_step"] is None
+    assert state["explanation"] == EXPLANATION
+    assert [gene["name"] for gene in state["raw_results"]] == ["BRCA2"]
+    assert agent_c.call_args.kwargs["domain_names"] is None
+    assert "Domain name lookup failed" in caplog.text
+
+
+def test_domain_names_asks_once_for_the_distinct_ids():
+    session = FakeSession(records=[{"domain_id": "Pfam:PF00051", "description": "Kringle domain"}])
+
+    names = search_queries.domain_names(session, ["Pfam:PF00051", "Pfam:PF99999", "Pfam:PF00051"])
+
+    assert names == {"Pfam:PF00051": "Kringle domain"}
+    assert len(session.queries) == 1
+    assert session.params[0] == {"ids": ["Pfam:PF00051", "Pfam:PF99999"]}
+
+
+def test_domain_names_without_ids_asks_nothing():
+    session = FakeSession()
+
+    assert search_queries.domain_names(session, []) == {}
+    assert session.queries == []
 
 
 # ── POST /api/search ──────────────────────────────────────────────────────────

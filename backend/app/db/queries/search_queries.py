@@ -74,6 +74,35 @@ def relationship_type_exists(session, rel_type: str) -> bool:
     return any(record["relationshipType"] == rel_type for record in records)
 
 
+def domain_names(session, domain_ids) -> dict | None:
+    """
+    {domain_id: description} for the Domain nodes with these IDs, such as
+    {"Pfam:PF00051": "Kringle domain"}, for Agent C's prompts; an ID with no
+    Domain node is left out. One query, served by the domain_id constraint's
+    index; none for no IDs.
+
+    Returns None when the query fails: the names make an explanation more
+    accurate, and a search or gene detail stands without them.
+
+    Search results carry domain IDs only, and Agent C guessed what they
+    were: on 2026-11-29 it called Pfam:PF00016 (the RuBisCO large chain
+    catalytic domain) and Pfam:PF00051 (Kringle) "likely chlorophyll-binding".
+    """
+    ids = sorted(set(domain_ids))
+    if not ids:
+        return {}
+    try:
+        records = session.run(
+            "MATCH (d:Domain) WHERE d.domain_id IN $ids "
+            "RETURN d.domain_id AS domain_id, d.description AS description",
+            ids=ids,
+        )
+        return {record["domain_id"]: record["description"] for record in records}
+    except Exception as exc:
+        logger.warning("Domain name lookup failed, explaining without names: %s", exc)
+        return None
+
+
 def build_edges_from_results(session, gene_ids: List[str]) -> List[dict]:
     """
     Given a list of gene_ids returned by a search, fetch CO_LOCATED_WITH

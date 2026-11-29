@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.dependencies import get_neo4j_driver
 from app.models.api_models import GeneDetailResponse, GeneNode
 from app.db.queries.gene_queries import get_gene_detail
+from app.db.queries.search_queries import domain_names
 from app.agents.agent_c_explainer import explain_single_gene
 from app.agents.llm_reply import LLMRefusalError
 
@@ -28,12 +29,15 @@ def get_gene(
     """Return full gene detail including transcript features and Agent C explanation."""
     with driver.session() as session:
         detail = get_gene_detail(session, gene_id)
+        # For Agent C, which otherwise guesses what a domain ID stands for
+        names = domain_names(session, detail["domains"]) if detail else None
 
     if not detail:
         raise HTTPException(status_code=404, detail=f"Gene not found: {gene_id}")
 
     gene_data = detail["gene"]
     gene_data["domains"] = detail["domains"]
+    gene_data["domain_names"] = names
     gene_data["species_name"] = detail["species_name"]
 
     gene_node = GeneNode(

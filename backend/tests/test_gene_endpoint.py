@@ -47,13 +47,39 @@ class FakeDriver:
         return False
 
 
-def get_gene(monkeypatch, explain):
+class NamingDriver(FakeDriver):
+    """Also answers the domain name query, knowing a name for Pfam:PF09103 only."""
+
+    def run(self, query, **params):
+        assert "MATCH (d:Domain) WHERE d.domain_id IN $ids" in query
+        return [{"domain_id": "Pfam:PF09103",
+                 "description": "BRCA2, oligonucleotide/oligosaccharide-binding, domain 1"}]
+
+
+def get_gene(monkeypatch, explain, driver=None):
     monkeypatch.setattr(gene, "get_gene_detail", lambda session, gene_id: copy.deepcopy(DETAIL))
     monkeypatch.setattr(gene, "explain_single_gene", explain)
     app = FastAPI()
     app.include_router(api_router)
-    app.dependency_overrides[get_neo4j_driver] = lambda: FakeDriver()
+    app.dependency_overrides[get_neo4j_driver] = lambda: driver or FakeDriver()
     return TestClient(app).get("/api/gene/ENSG00000139618")
+
+
+def test_gene_detail_gives_agent_c_the_names_of_its_domains(monkeypatch):
+    monkeypatch.setitem(DETAIL, "domains", ["Pfam:PF09103", "InterPro:IPR015252"])
+    seen = {}
+
+    def explain(gene_data, persona="student"):
+        seen.update(gene_data)
+        return "ok"
+
+    response = get_gene(monkeypatch, explain, driver=NamingDriver())
+
+    assert response.status_code == 200, response.json()
+    assert seen["domain_names"] == {
+        "Pfam:PF09103": "BRCA2, oligonucleotide/oligosaccharide-binding, domain 1"
+    }
+    assert response.json()["gene"]["domains"] == ["Pfam:PF09103", "InterPro:IPR015252"]
 
 
 def test_gene_detail_includes_the_explanation(monkeypatch):
