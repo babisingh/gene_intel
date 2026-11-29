@@ -19,6 +19,7 @@ Agent C called the empty result "scientifically meaningful rather than a
 technical limitation". An empty result must get a plain message, not Claude.
 """
 
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,6 +29,7 @@ from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from app.agents import graph_workflow
 from app.agents.llm_reply import LLMRefusalError
+from app.api import search as search_api
 from app.api.router import router as api_router
 from app.db.queries import search_queries
 from app.dependencies import get_neo4j_driver
@@ -422,6 +424,7 @@ async def test_an_unreachable_database_is_not_retried(agent_a, agent_c):
 
     assert state["success"] is False
     assert state["failed_step"] == "neo4j"
+    assert state["error"] == graph_workflow.DATABASE_ERROR_MESSAGE
     assert agent_a.call_count == 1
     agent_c.assert_not_called()
 
@@ -436,24 +439,54 @@ def test_domain_names_without_ids_asks_nothing():
 # ── POST /api/search ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "error, expected_in_detail",
-    [
-        (syntax_error(), "Neo.ClientError.Statement.SyntaxError"),
-        (ServiceUnavailable("Couldn't connect to neo4j:7687"), "Couldn't connect to neo4j:7687"),
-    ],
-    ids=["query rejected", "database unreachable"],
-)
-def test_search_reports_a_failed_neo4j_step_as_502(agent_a, agent_c, error, expected_in_detail):
+def test_search_reports_a_rejected_query_as_502_with_neo4j_s_message(agent_a, agent_c):
     agent_a.return_value = {"cypher": FENCED_CYPHER, "success": True, "error": None}
 
-    response = post_search(FakeDriver(error=error))
+    response = post_search(FakeDriver(error=syntax_error()))
 
     assert response.status_code == 502, response.json()
     detail = response.json()["detail"]
     assert detail.startswith("Query execution error: ")
-    assert expected_in_detail in detail
+    assert "Neo.ClientError.Statement.SyntaxError" in detail
     agent_c.assert_not_called()
+
+
+# The driver's text for a failed connection, in the shape the real driver
+# gave on 2026-11-27 (host and address made up here).
+CONNECTION_ERROR = (
+    "Couldn't connect to neo4j.example.internal:7687 (resolved to ('[fd12:3456::1]:7687',)):\n"
+    "Failed to establish connection to ResolvedIPv6Address(('fd12:3456::1', 7687, 0, 0))"
+)
+
+
+def test_search_reports_an_unreachable_database_as_502_without_its_address(agent_a, agent_c, caplog):
+    """Until 2026-11-29 the 502 detail was the driver's text, which names the
+    database's host and its private address."""
+    agent_a.return_value = {"cypher": FENCED_CYPHER, "success": True, "error": None}
+
+    with caplog.at_level(logging.ERROR):
+        response = post_search(FakeDriver(error=ServiceUnavailable(CONNECTION_ERROR)))
+
+    assert response.status_code == 502, response.json()
+    assert response.json() == {"detail": graph_workflow.DATABASE_ERROR_MESSAGE}
+    assert "neo4j.example.internal" not in response.text
+    assert "fd12:3456" not in response.text
+    assert "neo4j.example.internal" in caplog.text  # kept in the log
+    agent_c.assert_not_called()
+
+
+def test_an_unexpected_failure_answers_500_without_its_text(monkeypatch, caplog):
+    async def broken_search(**kwargs):
+        raise RuntimeError("could not reach bolt://neo4j.example.internal:7687")
+
+    monkeypatch.setattr(search_api, "run_search", broken_search)
+    with caplog.at_level(logging.ERROR):
+        response = post_search(FakeDriver())
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": search_api.SEARCH_FAILED_MESSAGE}
+    assert "neo4j.example.internal" in caplog.text
+    assert "Traceback" in caplog.text
 
 
 def test_search_reports_cypher_generation_failure_as_422(agent_a, agent_c):

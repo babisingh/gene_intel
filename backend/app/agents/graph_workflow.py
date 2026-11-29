@@ -15,7 +15,8 @@ DECLINED_MESSAGE as the error.
 If Neo4j rejects the query itself (a Neo.ClientError.Statement error, such as
 a variable the query never bound), step 1 runs once more with the error, and
 step 2 runs the corrected query. Other failures, such as an unreachable
-database, are not retried.
+database, are not retried, and their error is DATABASE_ERROR_MESSAGE: the
+driver's own text for them goes to the log only.
 
 If step 2 finds no genes, step 3 does not call Claude: the explanation is
 NO_RESULTS_MESSAGE, or NO_DOMAINS_MESSAGE when the query needs protein domains
@@ -61,6 +62,16 @@ NO_DOMAINS_MESSAGE = (
     "database has no domain annotations loaded yet, so searches by domain "
     "(kinases, proteases, transcription factors and similar) cannot find "
     "anything for now."
+)
+
+# Shown when the Neo4j step fails for a reason other than Neo4j rejecting the
+# query. For a connection failure the driver's text names the database's host
+# and its private network address (checked with the real driver on
+# 2026-11-27), and api/search.py sends the error to the browser, so that text
+# goes to the log only.
+DATABASE_ERROR_MESSAGE = (
+    "The gene database could not run this search, so nothing was searched. "
+    "Try again in a minute."
 )
 
 # A query that needs domain annotations.
@@ -175,7 +186,9 @@ def neo4j_node(state: SearchState, driver) -> SearchState:
             "raw_results": [],
             "edges": [],
             "success": False,
-            "error": f"Query execution error: {exc}",
+            # Neo4j's text for a rejected query is about the query, and helps
+            # whoever reads it; anything else may name the database's address.
+            "error": f"Query execution error: {exc}" if is_rejected_query(exc) else DATABASE_ERROR_MESSAGE,
             "failed_step": "neo4j",
         }
 

@@ -6,7 +6,9 @@ Flow: SearchRequest → Agent A (Cypher) → Neo4j → Agent C (explanation) →
 A failed step ends the flow with an error instead of an empty result:
 422 if Agent A could not write a query that passes validation or Claude
 declined the question, 502 if the Neo4j step failed (the database rejected
-the query or could not be reached).
+the query or could not be reached), 500 with SEARCH_FAILED_MESSAGE for
+anything else. An error that could name the database's address is logged,
+not sent.
 """
 
 import asyncio
@@ -19,6 +21,11 @@ from app.agents.graph_workflow import run_search
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# The 500 answer for a failure the pipeline did not expect. The exception's own
+# text can name a host or an address, so it goes to the log, with its
+# traceback, and not to the browser.
+SEARCH_FAILED_MESSAGE = "The search failed unexpectedly. Try again in a minute."
 
 
 def _to_gene_node(raw: dict) -> GeneNode:
@@ -57,9 +64,9 @@ async def search(
             limit=request.limit,
             driver=driver,
         )
-    except Exception as exc:
-        logger.error("Search pipeline error: %s", exc)
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        logger.exception("Search pipeline error")
+        raise HTTPException(status_code=500, detail=SEARCH_FAILED_MESSAGE)
 
     if not state.get("success") and state.get("error"):
         status_code = 502 if state.get("failed_step") == "neo4j" else 422
