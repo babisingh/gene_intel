@@ -30,7 +30,7 @@ again.
 3. The runtime stage copies the store to `/graph`.
 
 Size of the full graph: 15.8 million nodes and 18.6 million relationships
-(461,444 genes, 983,290 transcripts, 14.3 million exon/CDS/UTR/codon
+(461,589 genes, 983,290 transcripts, 14.3 million exon/CDS/UTR/codon
 features, 41,077 protein domains, 1.3 million HAS_DOMAIN and 1.5 million
 CO_LOCATED_WITH edges). Cow and King cobra are in the registry but have no
 GTF file, so they are skipped, as the loader does.

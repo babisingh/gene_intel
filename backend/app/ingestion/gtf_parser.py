@@ -30,6 +30,12 @@ RELEVANT_FEATURE_TYPES = frozenset({
 # rows, as its CDS rows hang off the gene.
 GFF3_RNA_TYPES = frozenset({"tRNA", "rRNA", "ncRNA"})
 
+# NCBI GFF3 also gives a pseudogene a row type of its own, "pseudogene" in
+# place of "gene", with an ID=gene-... like a gene row's and
+# gene_biotype=pseudogene. feature_extractor.py reads it as a gene. Ensembl
+# GTF has a "gene" row for a pseudogene, so this type is read from GFF3 only.
+GFF3_PSEUDOGENE_TYPE = "pseudogene"
+
 
 def parse_gtf_streaming(filepath: str, dialect: str) -> Generator[Dict, None, None]:
     """
@@ -38,7 +44,7 @@ def parse_gtf_streaming(filepath: str, dialect: str) -> Generator[Dict, None, No
     """
     relevant = RELEVANT_FEATURE_TYPES
     if dialect == "ncbi_gff3":
-        relevant = RELEVANT_FEATURE_TYPES | GFF3_RNA_TYPES
+        relevant = RELEVANT_FEATURE_TYPES | GFF3_RNA_TYPES | {GFF3_PSEUDOGENE_TYPE}
     opener = gzip.open if filepath.endswith(".gz") else open
     with opener(filepath, "rt") as f:
         for line in f:

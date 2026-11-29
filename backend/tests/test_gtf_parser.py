@@ -91,10 +91,28 @@ def test_parse_ncbi_col9_reads_ids_and_parents_as_gtf_keys():
     assert "gene_id" not in exon
 
 
-def test_gff3_rna_rows_are_kept(sample_ecoli_gff3):
+def test_gff3_rna_and_pseudogene_rows_are_kept(sample_ecoli_gff3):
     types = {r["feature_type"] for r in parse_gtf_streaming(sample_ecoli_gff3, "ncbi_gff3")}
-    assert {"gene", "CDS", "exon", "tRNA", "ncRNA"} <= types
-    assert not types & {"region", "pseudogene"}
+    assert {"gene", "pseudogene", "CDS", "exon", "tRNA", "ncRNA"} <= types
+    assert "region" not in types
+
+
+def test_a_gff3_pseudogene_row_has_the_keys_of_a_gene_row(tmp_path):
+    # crl, a row of backend/data/gtf/ecoli_k12.gff3.gz without its Dbxref
+    path = tmp_path / "pseudogene.gff3"
+    path.write_text(
+        "##gff-version 3\n"
+        "NC_000913.3\tRefSeq\tpseudogene\t257829\t259006\t.\t+\t.\t"
+        "ID=gene-b0240;Name=crl;gbkey=Gene;gene=crl;gene_biotype=pseudogene;"
+        "gene_synonym=ECK0241;locus_tag=b0240;pseudo=true\n"
+    )
+    (record,) = parse_gtf_streaming(str(path), "ncbi_gff3")
+    assert record["feature_type"] == "pseudogene"
+    attrs = record["attributes"]
+    assert (attrs["gene_id"], attrs["gene_name"], attrs["gene_biotype"]) == (
+        "b0240", "crl", "pseudogene")
+    assert (record["chromosome"], record["strand"], record["length"]) == (
+        "NC_000913.3", "+", 1178)
 
 
 def test_irrelevant_feature_types_are_skipped(sample_human_gtf):
