@@ -195,10 +195,39 @@ def test_agent_c_is_told_the_species_of_genes_it_is_not_shown(sent):
         "- Chlamydomonas reinhardtii (taxon 3055): 5\n"
         "No other species is among them.\n"
     ) in prompt
-    assert "Here are the first 20, in the order the query returned them." in prompt
-    assert "other 5 are not listed: say nothing about them" in prompt
+    assert ("Here are the first 20 with their details, in the order the query returned them. "
+            "The other 5 are named after them, without details.") in prompt
     assert prompt.count("| Species: Oryza sativa (taxon 4530) |") == 20
     assert "| Species: Chlamydomonas reinhardtii" not in prompt
+    assert ("The other 5, by species:\n"
+            "- Chlamydomonas reinhardtii (taxon 3055): gene20, gene21, gene22, gene23, gene24\n"
+            ) in prompt
+
+
+def test_agent_c_is_given_the_name_of_every_gene(sent):
+    """
+    Regression, 2026-11-29: shown the first 20 of 35 genes, Agent C said
+    gabra1 and gabra3 were missing from the results. Both were among the
+    other 15, which the prompt now names.
+    """
+    genes = [{**gene(n, "7955", "Danio rerio"), "name": f"gene{n}"} for n in range(33)]
+    genes[25]["name"] = "gabra1"
+    genes[30]["name"] = "gabra3"
+    genes[31]["name"] = genes[31]["gene_id"]  # an unnamed gene: its name is its ID
+    genes.append(gene(40, "8364", "Xenopus tropicalis"))
+    genes.append({"gene_id": "G41", "name": "lone", "domains": []})  # no species
+
+    explain(genes)
+
+    prompt = sent["messages"][0]["content"]
+    assert (
+        "The other 15, by species:\n"
+        "- Danio rerio (taxon 7955): gene20, gene21, gene22, gene23, gene24, gabra1, "
+        "gene26, gene27, gene28, gene29, gabra3, G31, gene32\n"
+        "- Xenopus tropicalis (taxon 8364): gene40\n"
+        "- species not given: lone\n"
+    ) in prompt
+    assert "never call a named gene missing from the results" in " ".join(sent["system"].split())
 
 
 def test_a_short_result_is_listed_whole(sent):
@@ -211,7 +240,7 @@ def test_a_short_result_is_listed_whole(sent):
         "- Pan troglodytes (taxon 9598): 1\n"
     ) in prompt
     assert "Here are all 2:" in prompt
-    assert "not listed" not in prompt
+    assert "The other" not in prompt
 
 
 def test_a_result_without_species_is_counted_as_such(sent):

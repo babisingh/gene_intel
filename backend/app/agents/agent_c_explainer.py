@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 
 client = Anthropic(api_key=settings.anthropic_api_key)
 
-# How many of a search's genes Agent C's prompt lists, one line each.
+# How many of a search's genes Agent C's prompt lists with their details, one
+# line each. The rest are named, by species, without details.
 GENES_IN_PROMPT = 20
 
 # How many of each listed gene's domains the line shows.
@@ -54,8 +55,10 @@ LENGTH_INSTRUCTION = """
 RESULTS_INSTRUCTION = """
     The results hold only what the query matched. A gene or domain missing from
     them is not evidence that a species lacks it: do not say a species lacks
-    something because the results do not show it. Say nothing about the genes
-    that are not listed beyond their species counts.
+    something because the results do not show it. Every gene the search found
+    is named below, the first ones with their details and the rest by name
+    only: never call a named gene missing from the results, and say nothing
+    about the genes named without details beyond their names and species.
 """
 DOMAIN_NAMES_INSTRUCTION = """
     Name each protein domain as this prompt names it, and do not guess what a
@@ -120,8 +123,8 @@ def explain_results(
     """
     persona_instruction = PERSONA_INSTRUCTIONS.get(persona, PERSONA_INSTRUCTIONS["student"])
 
-    # Only the first genes are listed, to keep the prompt small; the species
-    # counts cover all of them.
+    # The first genes come with their details and the rest by name only, to
+    # keep the prompt small; the species counts cover all of them.
     shown = results[:GENES_IN_PROMPT]
 
     system = f"""
@@ -139,6 +142,8 @@ def explain_results(
         f"{listing_intro(len(shown), len(results))}\n\n"
         f"{format_results_for_llm(shown)}\n\n"
     )
+    if len(results) > len(shown):
+        user_message += f"{other_genes_by_name(results[len(shown):])}\n\n"
 
     mentioned = domains_mentioned(results, cypher_query)
     if domain_names is not None and mentioned:
@@ -252,10 +257,10 @@ def species_counts(results: list) -> str:
     """
     How all of a search's results split by species, for Agent C's prompt.
 
-    The prompt lists only the first GENES_IN_PROMPT genes. Told just the
-    total, Agent C guessed about the rest: on 2026-11-29 it said moss genes
-    were among the 58 photosynthesis results but outside the first 20, when
-    all 58 were green alga or rice.
+    The prompt gives details for the first GENES_IN_PROMPT genes only. Told
+    just the total, Agent C guessed about the rest: on 2026-11-29 it said moss
+    genes were among the 58 photosynthesis results but outside the first 20,
+    when all 58 were green alga or rice.
     """
     n = len(results)
     lines = ["Species of the one result:" if n == 1 else f"Species of all {n} results:"]
@@ -271,10 +276,37 @@ def listing_intro(shown: int, total: int) -> str:
     if shown == total:
         return "Here it is:" if total == 1 else f"Here are all {total}:"
     return (
-        f"Here are the first {shown}, in the order the query returned them. The "
-        f"other {total - shown} are not listed: say nothing about them beyond "
-        "the species counts above."
+        f"Here are the first {shown} with their details, in the order the query "
+        f"returned them. The other {total - shown} are named after them, without details."
     )
+
+
+def gene_label(gene: dict) -> str:
+    """A gene's name, or its ID for a gene the annotation leaves unnamed (name equal to ID)."""
+    name = gene.get("name")
+    gene_id = gene.get("gene_id")
+    if name and name != gene_id:
+        return name
+    return gene_id or "unnamed gene"
+
+
+def other_genes_by_name(results: list) -> str:
+    """
+    The genes that Agent C's prompt lists without details, by species, the
+    species with most genes first and the genes in the order the query
+    returned them.
+
+    Shown only the first 20 of 35 genes, Agent C said gabra1 and gabra3 were
+    missing from the results (2026-11-29); both were among the other 15.
+    """
+    by_species: dict[str, list[str]] = {}
+    for r in results:
+        by_species.setdefault(species_label(r), []).append(gene_label(r))
+    lines = [f"The other {len(results)}, by species:"]
+    for label, names in sorted(by_species.items(), key=lambda item: -len(item[1])):
+        species = "species not given" if label == "not given" else label
+        lines.append(f"- {species}: {', '.join(names)}")
+    return "\n".join(lines)
 
 
 def domains_mentioned(results: list, cypher_query: str) -> list:

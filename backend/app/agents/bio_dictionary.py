@@ -84,16 +84,28 @@ BIO_DICTIONARY = {
         "cypher_where": "d.domain_id IN ['Pfam:PF00096', 'Pfam:PF00447', 'Pfam:PF00010']",
         "example_nl": "List transcription factors in Arabidopsis with orthologs in moss",
     },
+    # Until 2026-11-29 this listed Pfam:PF00051, the Kringle domain of animal
+    # proteases (105 animal genes in the graph, no plant one), and the names
+    # PSB, PSA, RUB or RBCS anywhere in a gene name, which matched human PSAP,
+    # PSAT1 and RPSA. These nine families are the photosystems, their
+    # light-harvesting antenna and RuBisCO: 300 genes in the graph, all in the
+    # green alga, moss, thale cress and rice.
     "photosynthesis genes": {
-        "description": "Genes encoding proteins involved in photosynthetic light reactions",
+        "description": "Genes of the photosynthetic machinery: photosystem I and II, their light-harvesting proteins and RuBisCO",
         "cypher_match": "MATCH (g)-[:HAS_DOMAIN]->(d:Domain)",
-        "cypher_where": "d.domain_id IN ['Pfam:PF00016', 'Pfam:PF00051'] OR g.name =~ '(?i).*(PSB|PSA|RUB|RBCS).*'",
+        "cypher_where": (
+            "d.domain_id IN ['Pfam:PF00016', 'Pfam:PF00101', 'Pfam:PF00124', 'Pfam:PF00223', "
+            "'Pfam:PF00421', 'Pfam:PF00504', 'Pfam:PF01716', 'Pfam:PF01789', 'Pfam:PF02531']"
+        ),
         "example_nl": "Compare photosynthesis genes between algae and moss",
     },
+    # No domain in the graph has a KEGG source (they are Pfam or InterPro),
+    # and gene names are symbols such as GAPDH, so the words never matched a
+    # name: until 2026-11-29 this found no gene. Domain names do carry them.
     "metabolic enzymes": {
-        "description": "Enzymes in core metabolic pathways — glycolysis, TCA cycle, etc.",
+        "description": "Enzymes of core metabolism, found by the names of their domains: dehydrogenases, synthases and reductases",
         "cypher_match": "MATCH (g)-[:HAS_DOMAIN]->(d:Domain)",
-        "cypher_where": "d.source = 'KEGG' OR g.biotype = 'protein_coding' AND g.name =~ '(?i).*(dehydrogenase|synthase|reductase).*'",
+        "cypher_where": "d.description =~ '(?i).*(dehydrogenase|synthase|reductase).*'",
         "example_nl": "Find conserved metabolic enzymes between yeast and E. coli",
     },
 
@@ -101,19 +113,32 @@ BIO_DICTIONARY = {
 
     "functional team": {
         "description": "Genes that co-occur within 10kb — potentially co-regulated or in an operon",
-        "cypher_match": "MATCH (g1:Gene)-[:CO_LOCATED_WITH]-(g2:Gene)",
+        "cypher_match": "MATCH (g:Gene)-[r:CO_LOCATED_WITH]-(n:Gene)",
         "example_nl": "Find the functional team around BRCA2 in human",
     },
     "tight neighbourhood": {
         "description": "Gene pairs within 2kb of each other — very likely co-regulated",
-        "cypher_match": "MATCH (g1:Gene)-[r:CO_LOCATED_WITH]-(g2:Gene)",
+        "cypher_match": "MATCH (g:Gene)-[r:CO_LOCATED_WITH]-(n:Gene)",
         "cypher_where": "r.distance_bp < 2000",
         "example_nl": "Show tight neighbourhoods around protease genes in E. coli",
     },
+    # CO_LOCATED_WITH links genes of one species only, so neighbourhoods are
+    # compared across species through gene names (case differs: human INS,
+    # mouse Ins1, zebrafish ins). Until 2026-11-29 the fragment compared the
+    # species of two unrelated pairs, which Agent A read as a cross-species
+    # CO_LOCATED_WITH, a link the graph never has. Name the gene, as in
+    # g1.name = 'INS': without it the query compares every pair of neighbours.
+    # For INS it finds TH and IGF2 next to INS in human, chimpanzee and chicken.
     "conserved neighbourhood": {
-        "description": "A gene and its neighbours that are structurally similar across species",
+        "description": (
+            "A gene whose neighbour in one species is also its neighbour in another, "
+            "matched by gene name because CO_LOCATED_WITH links genes of one species only"
+        ),
         "cypher_match": "MATCH (g1:Gene)-[:CO_LOCATED_WITH]-(n1:Gene), (g2:Gene)-[:CO_LOCATED_WITH]-(n2:Gene)",
-        "cypher_where": "g1.species_taxon <> g2.species_taxon",
+        "cypher_where": (
+            "g1.species_taxon <> g2.species_taxon AND toUpper(g2.name) = toUpper(g1.name) "
+            "AND toUpper(n2.name) = toUpper(n1.name)"
+        ),
         "example_nl": "Which species has the most conserved neighbourhood for insulin?",
     },
 
@@ -188,10 +213,23 @@ GENE_PROPERTY_TYPES = {
 
 ALLOWED_GENE_PROPERTIES = set(GENE_PROPERTY_TYPES)
 
-ALLOWED_TRANSCRIPT_PROPERTIES = {
-    "transcript_id", "type", "exon_count", "cds_length", "support_level", "is_canonical",
+# Transcript properties with the type the graph stores for each
+# (graphdb/export_csv.py NODE_COLUMNS). The validator accepts these names, and
+# Agent A's prompt lists them with their types.
+TRANSCRIPT_PROPERTY_TYPES = {
+    "transcript_id": "string",
+    "type": "string",             # 'protein_coding', 'lncRNA', ...
+    "exon_count": "integer",
+    "cds_length": "integer",      # base pairs, no stop codon
+    "support_level": "integer",
+    "is_canonical": "boolean",    # true for the transcript the gene's values come from
 }
 
+ALLOWED_TRANSCRIPT_PROPERTIES = set(TRANSCRIPT_PROPERTY_TYPES)
+
+# domain_id is the source and the accession ('Pfam:PF00069',
+# 'InterPro:IPR000719'), source is 'Pfam' or 'InterPro', and description is
+# the domain's name ('Protein kinase domain'), from graphdb/domains.
 ALLOWED_DOMAIN_PROPERTIES = {"domain_id", "source", "description"}
 
 ALLOWED_RELATIONSHIP_PROPERTIES = {"distance_bp"}
