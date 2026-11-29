@@ -1,6 +1,13 @@
 /**
  * DiscoveryChips — Sample queries rendered as clickable pills above the search bar.
  * Primary onboarding mechanism for new users.
+ *
+ * The backend runs each question below with the query its checked live run
+ * of 2026-11-29 used (backend/app/agents/example_queries.py) instead of
+ * asking Claude to write one, and keeps each answer per persona until the
+ * next deploy or graph rebuild. A question edited here must be edited there
+ * too, character for character; backend/tests/test_example_queries.py
+ * checks that they match.
  */
 
 import type { DiscoveryChip } from '../../types'

@@ -17,7 +17,10 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.dependencies import get_neo4j_driver
 from app.models.api_models import SearchRequest, SearchResponse, GeneNode, GraphEdge
-from app.agents.graph_workflow import run_search
+from app.agents.agent_c_explainer import CUT_OFF_NOTE
+from app.agents.example_queries import KEPT_PERSONAS, example_number, kept_answers, stored_query
+from app.agents.graph_workflow import EXPLANATION_UNAVAILABLE, run_search
+from app.db.queries.search_queries import graph_build_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -48,6 +51,30 @@ def _to_gene_node(raw: dict) -> GeneNode:
     )
 
 
+def current_build(driver) -> str | None:
+    """The graph build the database serves, or None if it cannot be read (then nothing is kept)."""
+    try:
+        with driver.session() as session:
+            return graph_build_id(session)
+    except Exception as exc:
+        logger.warning("Could not read the graph build ID, so example answers are not kept: %s", exc)
+        return None
+
+
+def worth_keeping(response: SearchResponse) -> bool:
+    """
+    An example answer is kept only when it is whole: genes found and an
+    explanation that Agent C wrote to the end. Otherwise the next click tries
+    again.
+    """
+    return (
+        response.result_count > 0
+        and bool(response.explanation)
+        and response.explanation != EXPLANATION_UNAVAILABLE
+        and CUT_OFF_NOTE not in response.explanation
+    )
+
+
 @router.post("/search", response_model=SearchResponse)
 async def search(
     request: SearchRequest,
@@ -55,7 +82,21 @@ async def search(
 ):
     """
     Convert a natural language genomic query into a graph result + explanation.
+
+    An example button's answer is kept per persona for the graph build the
+    database serves (example_queries.py), and a kept answer is sent again
+    without running the search.
     """
+    example = (stored_query(request.query, request.species_filter) is not None
+               and request.persona in KEPT_PERSONAS)
+    build = await asyncio.to_thread(current_build, driver) if example else None
+    if example:
+        kept = kept_answers.get(request.query, request.persona, build)
+        if kept is not None:
+            logger.info("Example question %d: sending its kept answer (%s)",
+                        example_number(request.query), request.persona)
+            return kept
+
     try:
         state = await run_search(
             nl_query=request.query,
@@ -83,7 +124,7 @@ async def search(
         for e in state["edges"]
     ]
 
-    return SearchResponse(
+    response = SearchResponse(
         query=request.query,
         cypher_used=state.get("cypher") if request.persona == "researcher" else None,
         nodes=nodes,
@@ -91,3 +132,6 @@ async def search(
         explanation=state.get("explanation", ""),
         result_count=len(nodes),
     )
+    if example and worth_keeping(response):
+        kept_answers.keep(request.query, request.persona, build, response)
+    return response
