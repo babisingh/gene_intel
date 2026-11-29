@@ -36,6 +36,8 @@ import re
 
 from app.agents.agent_a_semantic import generate_cypher_with_retry
 from app.agents.agent_c_explainer import domains_mentioned, explain_results
+from app.agents.cypher_validator import validate_cypher
+from app.agents.example_queries import example_number, stored_query
 from app.agents.llm_reply import LLMRefusalError
 from app.db.queries.search_queries import (
     build_edges_from_results,
@@ -51,6 +53,10 @@ DECLINED_MESSAGE = (
     "The AI model declined to answer this question, so nothing was searched. "
     "Try rephrasing it."
 )
+
+# Shown instead of an explanation when Agent C fails; api/search.py does not
+# keep an example button's answer that has it.
+EXPLANATION_UNAVAILABLE = "Results retrieved. Explanation unavailable."
 
 # Shown instead of an explanation when a search finds no genes.
 NO_RESULTS_MESSAGE = (
@@ -103,7 +109,23 @@ class SearchState(TypedDict):
 
 
 def agent_a_node(state: SearchState) -> SearchState:
-    """Node 1: Generate Cypher from NL query."""
+    """
+    Node 1: Generate Cypher from NL query.
+
+    An example button's question runs its stored query (example_queries.py)
+    without asking Claude, unless Neo4j has just rejected that query: then
+    Agent A gets the error, as for any other query.
+    """
+    stored = stored_query(state["nl_query"], state.get("species_filter"))
+    if stored is not None and not state.get("retry_context"):
+        validation = validate_cypher(stored)
+        if validation["valid"]:
+            logger.info("Example question %d: running its stored query",
+                        example_number(state["nl_query"]))
+            return {**state, "cypher": validation["cypher"], "cypher_error": None}
+        logger.warning("Example question %d: its stored query failed validation (%s); asking Agent A",
+                       example_number(state["nl_query"]), validation["error"])
+
     query = state["nl_query"]
 
     # Append species filter hint if provided
@@ -204,7 +226,7 @@ def agent_c_node(state: SearchState) -> SearchState:
         logger.error("Agent C error: %s", exc)
         return {
             **state,
-            "explanation": "Results retrieved. Explanation unavailable.",
+            "explanation": EXPLANATION_UNAVAILABLE,
             "success": True,
             "error": None,
         }

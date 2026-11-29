@@ -11,6 +11,12 @@ import type { DiscoveryChip } from '../../types'
 // Agent A from guessing one. The earlier buttons were declined by Claude, came
 // back empty (gene names matched as words, a KEGG source no domain has),
 // returned a count instead of genes, or failed when Neo4j rejected the query.
+//
+// The backend runs each of these questions with the query that live run used
+// (backend/app/agents/example_queries.py) instead of asking Claude to write
+// one, and keeps each answer per persona until the next deploy or graph
+// rebuild. A question edited here must be edited there too, character for
+// character; backend/tests/test_example_queries.py checks that they match.
 export const DISCOVERY_CHIPS: DiscoveryChip[] = [
   // ── CROSS-SPECIES ──
   {

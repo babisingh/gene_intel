@@ -74,6 +74,19 @@ def relationship_type_exists(session, rel_type: str) -> bool:
     return any(record["relationshipType"] == rel_type for record in records)
 
 
+def graph_build_id(session) -> str | None:
+    """
+    An ID for the graph build the database serves: the database's own ID and
+    creation time. Each graphdb/ image build imports a new database, so a
+    rebuilt graph has a new ID, while a restart of the same image keeps it.
+    api/search.py keeps the example buttons' answers for one build only.
+    """
+    records = list(session.run("CALL db.info() YIELD id, creationDate RETURN id, creationDate"))
+    if not records or not records[0]["id"]:
+        return None
+    return f"{records[0]['id']} {records[0]['creationDate']}"
+
+
 def domain_names(session, domain_ids) -> dict | None:
     """
     {domain_id: description} for the Domain nodes with these IDs, such as
