@@ -41,7 +41,7 @@ Relationships:
   (:Gene)-[:HAS_TRANSCRIPT]->(:Transcript)
   (:Transcript)-[:HAS_FEATURE]->(:Feature)
   (:Gene)-[:HAS_DOMAIN]->(:Domain)
-  (:Gene)-[:CO_LOCATED_WITH {{distance_bp: Int}}]->(:Gene)
+  (:Gene)-[:CO_LOCATED_WITH {{distance_bp: Int}}]-(:Gene)
 
 ## Valid Gene Properties (with their types)
 {gene_props}
@@ -61,6 +61,12 @@ always quote a taxon ID: g.species_taxon = '9606'. Neo4j never treats a string
 as equal to a number, so an unquoted 9606 matches no genes.
 Species in the graph ('taxon ID': common name (scientific name)):
 {species_list}
+
+## Neighbour Links Have No Direction
+Each pair of neighbouring genes has one CO_LOCATED_WITH relationship, pointing
+from the gene that starts first on the chromosome, so a pattern with an arrow
+finds only the neighbours on one side. Always match it without an arrow:
+MATCH (g)-[r:CO_LOCATED_WITH]-(n:Gene)
 
 ## The Bio-Dictionary (use these fragments as building blocks)
 {bio_dict}

@@ -234,3 +234,31 @@ def test_a_filter_on_an_optional_match_is_sent_back_to_claude():
     assert retry.startswith(
         "Xenopus genes\n\nYour previous query failed: A WHERE or {property: value} on an OPTIONAL MATCH"
     )
+
+
+def test_system_prompt_says_neighbour_links_have_no_direction():
+    """On 2026-11-29 a search for homeobox genes next to another homeobox gene
+    matched CO_LOCATED_WITH with an arrow, as the schema line showed it, and
+    returned 140 of the 199 genes."""
+    prompt = build_system_prompt()
+    assert "(:Gene)-[:CO_LOCATED_WITH {distance_bp: Int}]-(:Gene)" in prompt
+    assert "CO_LOCATED_WITH {distance_bp: Int}]->" not in prompt
+    assert "Always match it without an arrow" in prompt
+
+
+def test_a_neighbour_link_with_an_arrow_runs_without_it():
+    directed = (
+        "MATCH (g:Gene)-[r:CO_LOCATED_WITH]->(n:Gene) WHERE g.species_taxon = '9606' "
+        "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain) "
+        "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species LIMIT 300"
+    )
+    with patch("app.agents.agent_a_semantic.client") as mock_client:
+        mock_client.messages.create.return_value = _make_mock_response(directed)
+        result = generate_cypher_with_retry("Human genes with a neighbour")
+
+    assert result == {
+        "cypher": directed.replace("-[r:CO_LOCATED_WITH]->", "-[r:CO_LOCATED_WITH]-"),
+        "success": True,
+        "error": None,
+    }
+    assert mock_client.messages.create.call_count == 1

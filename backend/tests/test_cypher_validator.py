@@ -4,7 +4,11 @@ Tests for cypher_validator.py
 
 import pytest
 
-from app.agents.cypher_validator import normalise_taxon_literals, validate_cypher
+from app.agents.cypher_validator import (
+    normalise_taxon_literals,
+    undirect_neighbour_links,
+    validate_cypher,
+)
 
 
 # ── Valid queries ────────────────────────────────────────────────────────────
@@ -251,3 +255,53 @@ def test_a_filter_on_an_optional_match_is_rejected(cypher):
 ])
 def test_an_optional_match_without_a_filter_passes(cypher):
     assert validate_cypher(cypher) == {"valid": True, "error": None, "cypher": cypher}
+
+
+# ── Neighbour links have no direction ────────────────────────────────────────
+# Each pair of neighbouring genes has one CO_LOCATED_WITH relationship, pointing
+# from the gene that starts first. On 2026-11-29 the example search for homeobox
+# genes next to another homeobox gene matched it with an arrow and returned 140
+# of the 199 genes.
+
+HOX_QUERY_2026_11_29 = """
+MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain)
+WHERE d.domain_id = 'Pfam:PF00046' AND g.species_taxon IN ['9606', '10090', '7955', '7227']
+MATCH (g)-[r:CO_LOCATED_WITH]->(n:Gene)-[:HAS_DOMAIN]->(d2:Domain)
+WHERE d2.domain_id = 'Pfam:PF00046'
+OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d3:Domain)
+RETURN g as gene, collect(DISTINCT d3.domain_id) as domains, g.species_taxon as species
+LIMIT 300
+"""
+
+
+def test_the_hox_query_comes_back_without_the_arrow():
+    undirected = HOX_QUERY_2026_11_29.replace(
+        "(g)-[r:CO_LOCATED_WITH]->(n:Gene)", "(g)-[r:CO_LOCATED_WITH]-(n:Gene)"
+    )
+    assert undirected != HOX_QUERY_2026_11_29
+    assert validate_cypher(HOX_QUERY_2026_11_29) == {"valid": True, "error": None, "cypher": undirected}
+
+
+@pytest.mark.parametrize("before, after", [
+    ("MATCH (g:Gene)-[r:CO_LOCATED_WITH]->(n:Gene)", "MATCH (g:Gene)-[r:CO_LOCATED_WITH]-(n:Gene)"),
+    ("MATCH (g:Gene)<-[r:CO_LOCATED_WITH]-(n:Gene)", "MATCH (g:Gene)-[r:CO_LOCATED_WITH]-(n:Gene)"),
+    ("MATCH (g)-[:CO_LOCATED_WITH]->(n)", "MATCH (g)-[:CO_LOCATED_WITH]-(n)"),
+    ("MATCH (g)-[:CO_LOCATED_WITH {distance_bp: 500}]->(n)",
+     "MATCH (g)-[:CO_LOCATED_WITH {distance_bp: 500}]-(n)"),
+    ("MATCH (g)-[:CO_LOCATED_WITH*1..2]->(n)", "MATCH (g)-[:CO_LOCATED_WITH*1..2]-(n)"),
+    ("MATCH (a)-[:CO_LOCATED_WITH]->(b)<-[:CO_LOCATED_WITH]-(c)",
+     "MATCH (a)-[:CO_LOCATED_WITH]-(b)-[:CO_LOCATED_WITH]-(c)"),
+])
+def test_arrows_are_dropped_from_neighbour_links(before, after):
+    assert undirect_neighbour_links(before) == after
+
+
+@pytest.mark.parametrize("cypher", [
+    "MATCH (g)-[r:CO_LOCATED_WITH]-(n:Gene) WHERE r.distance_bp < 5000",  # no arrow
+    "MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain)",                            # another relationship
+    "MATCH (g)-[:CO_LOCATED_WITH|HAS_DOMAIN]->(x)",                        # may be another type
+    "MATCH (g:Gene) WHERE g.name <> '(a)-[:CO_LOCATED_WITH]->(b)'",        # inside a string
+    "// (a)-[:CO_LOCATED_WITH]->(b)\nMATCH (g:Gene)",                      # inside a comment
+])
+def test_other_relationships_keep_their_arrows(cypher):
+    assert undirect_neighbour_links(cypher) == cypher
