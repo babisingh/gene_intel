@@ -333,3 +333,54 @@ def test_the_prompt_says_to_name_the_gene_of_a_conserved_neighbourhood():
     line = next(line for line in build_system_prompt().splitlines()
                 if line.startswith("- 'conserved neighbourhood': "))
     assert "always name the gene, as in g1.name = 'INS'" in line
+
+
+# ── Comparing species ─────────────────────────────────────────────────────────
+# On 2026-11-29 the live search "metabolic enzymes conserved between yeast and
+# E. coli" came back empty: Agent A grouped genes by g.name and kept the names
+# found in both species. Yeast and E. coli name their genes differently (ADH1,
+# adhE), so none of the 943 candidates qualified, while 654 of them carry an
+# enzyme domain that the other species also has.
+
+YEAST_AND_E_COLI_BY_NAME_2026_11_29 = (
+    "MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain)\n"
+    "WHERE g.species_taxon IN ['4932', '511145']\n"
+    "  AND d.description =~ '(?i).*(dehydrogenase|synthase|reductase).*'\n"
+    "WITH g.name as gene_name, collect(DISTINCT g.species_taxon) as species_list, collect(DISTINCT g) as genes\n"
+    "WHERE size(species_list) = 2\n"
+    "UNWIND genes as g\n"
+    "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d:Domain)\n"
+    "RETURN g as gene, collect(DISTINCT d.domain_id) as domains, g.species_taxon as species\n"
+    "LIMIT 300"
+)
+
+
+def test_system_prompt_says_to_compare_species_by_domain_not_by_name():
+    prompt = build_system_prompt()
+    flat = " ".join(prompt.split())
+    assert "## Comparing Species" in prompt
+    assert "yeast ADH1 and E. coli adhE, share no name at all" in flat
+    assert "compare the protein domains they carry, never their names" in flat
+    # .format() turned the doubled braces of the template into single ones
+    assert "AND EXISTS { MATCH (d)<-[:HAS_DOMAIN]-(o:Gene)" in prompt
+    assert "{{" not in prompt
+
+
+def test_the_prompt_s_species_comparison_makes_a_query_the_validator_accepts():
+    prompt = build_system_prompt()
+    start = prompt.index("MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain)\nWHERE g.species_taxon IN ['4932', '511145']")
+    end = prompt.index("Compare names, ignoring case")
+    cypher = (
+        prompt[start:end].strip()
+        + "\n  AND d.description =~ '(?i).*(dehydrogenase|synthase|reductase).*'\n"
+        "WITH DISTINCT g\n"
+        "OPTIONAL MATCH (g)-[:HAS_DOMAIN]->(d2:Domain)\n"
+        "RETURN g as gene, collect(DISTINCT d2.domain_id) as domains, g.species_taxon as species\n"
+        "LIMIT 300"
+    )
+    assert validate_cypher(cypher) == {"valid": True, "error": None, "cypher": cypher}
+
+
+def test_the_query_that_found_nothing_still_validates():
+    """The validator cannot tell a name comparison from a fair one; the prompt has to."""
+    assert validate_cypher(YEAST_AND_E_COLI_BY_NAME_2026_11_29)["valid"] is True

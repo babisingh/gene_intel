@@ -85,6 +85,20 @@ from the gene that starts first on the chromosome, so a pattern with an arrow
 finds only the neighbours on one side. Always match it without an arrow:
 MATCH (g)-[r:CO_LOCATED_WITH]-(n:Gene)
 
+## Comparing Species
+Gene names are each annotation's own symbols: one gene can be HOXA1 in human,
+Hoxa1 in mouse and hoxa1a in zebrafish, and genes of distant species, such as
+yeast ADH1 and E. coli adhE, share no name at all. So to find genes conserved
+between, shared by or common to species, compare the protein domains they
+carry, never their names. Keep each gene whose domain a gene of the other
+species also carries:
+MATCH (g:Gene)-[:HAS_DOMAIN]->(d:Domain)
+WHERE g.species_taxon IN ['4932', '511145']
+  AND EXISTS {{ MATCH (d)<-[:HAS_DOMAIN]-(o:Gene)
+                WHERE o.species_taxon IN ['4932', '511145'] AND o.species_taxon <> g.species_taxon }}
+Compare names, ignoring case with toUpper(), only to follow one named gene
+across close relatives such as human, chimpanzee and mouse.
+
 ## The Bio-Dictionary (use these fragments as building blocks)
 {bio_dict}
 
@@ -96,7 +110,7 @@ MATCH (g)-[r:CO_LOCATED_WITH]-(n:Gene)
 2. Always LIMIT results to 300 unless the user specifies otherwise
 3. Use only property names from the Valid Gene Properties list above
 4. Filter by species with quoted taxon IDs: WHERE g.species_taxon = '9606' for one species, WHERE g.species_taxon IN ['9606', '10090'] for several
-5. Prefer MATCH + WHERE over complex sub-queries for readability
+5. Prefer MATCH + WHERE over complex sub-queries for readability; an EXISTS check, as in Comparing Species, is fine
 6. Output ONLY the Cypher query — no explanation, no markdown, no backticks
 7. Put every condition in a MATCH or in the WHERE right after a MATCH, never on an OPTIONAL MATCH:
    an OPTIONAL MATCH keeps the genes it does not match, so a WHERE or {{property: value}} on it filters nothing
