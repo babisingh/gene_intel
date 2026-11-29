@@ -149,6 +149,15 @@ cd backend
 pytest tests/ -v
 ```
 
+The frontend's tests, for the family grid's sorting of genes into families
+(`frontend/src/utils/familyGrid.ts`), need Node 22.18 or later, which runs
+TypeScript files as they are:
+
+```bash
+cd frontend
+npm test
+```
+
 ## Key Commands Reference
 
 ```bash
