@@ -26,7 +26,7 @@ export function AnalysisDrawer() {
   const persona = useSearchStore((s) => s.persona)
   const results = useSearchStore((s) => s.results)
 
-  const { data: detail, isLoading } = useGeneDetail()
+  const { data: detail, isLoading, isError, refetch } = useGeneDetail()
 
   if (!isOpen || !selectedGene) return null
 
@@ -135,6 +135,19 @@ export function AnalysisDrawer() {
               persona={persona}
               cypherUsed={results?.cypher_used}
             />
+          ) : isError ? (
+            // The request is not retried by itself (each try is a Claude call),
+            // so say it failed and let the reader ask again.
+            <p className="text-sm text-gray-400">
+              The explanation could not be loaded.{' '}
+              <button
+                type="button"
+                onClick={() => refetch()}
+                className="text-blue-400 underline hover:text-blue-300"
+              >
+                Try again
+              </button>
+            </p>
           ) : null}
 
           {/* Researcher: CSV export hint */}
