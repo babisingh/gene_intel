@@ -17,6 +17,10 @@ And: at 20:01 UTC a search for structural twins of insulin found no genes,
 because its query needed HAS_DOMAIN and the database has no domains, and
 Agent C called the empty result "scientifically meaningful rather than a
 technical limitation". An empty result must get a plain message, not Claude.
+
+And: until 2026-12-01 a query Neo4j rejected answered 502 with Neo4j's own
+text (its error code, GQL status and message). A failed Neo4j step must send
+a fixed message only, and keep the database's text in the log.
 """
 
 import logging
@@ -229,8 +233,7 @@ async def test_neo4j_failure_ends_the_run_before_agent_c(agent_a, agent_c):
 
     assert state["success"] is False
     assert state["failed_step"] == "neo4j"
-    assert state["error"].startswith("Query execution error: ")
-    assert "Neo.ClientError.Statement.SyntaxError" in state["error"]
+    assert state["error"] == graph_workflow.REJECTED_QUERY_MESSAGE
     assert state["raw_results"] == []
     agent_c.assert_not_called()
 
@@ -409,12 +412,14 @@ async def test_a_query_neo4j_rejects_goes_back_to_agent_a_once(agent_a, agent_c)
     agent_c.assert_called_once()
 
 
-async def test_a_query_neo4j_rejects_twice_ends_the_run(agent_a, agent_c):
-    state = await run_workflow(FakeDriver(error=unbound_variable_error()))
+async def test_a_query_neo4j_rejects_twice_ends_the_run(agent_a, agent_c, caplog):
+    with caplog.at_level(logging.ERROR):
+        state = await run_workflow(FakeDriver(error=unbound_variable_error()))
 
     assert state["success"] is False
     assert state["failed_step"] == "neo4j"
-    assert "Variable `d` not defined" in state["error"]
+    assert state["error"] == graph_workflow.REJECTED_QUERY_MESSAGE
+    assert "Variable `d` not defined" in caplog.text  # Neo4j's text, in the log only
     assert agent_a.call_count == 2
     agent_c.assert_not_called()
 
@@ -439,15 +444,19 @@ def test_domain_names_without_ids_asks_nothing():
 # ── POST /api/search ──────────────────────────────────────────────────────────
 
 
-def test_search_reports_a_rejected_query_as_502_with_neo4j_s_message(agent_a, agent_c):
+def test_search_reports_a_rejected_query_as_502_without_neo4j_s_text(agent_a, agent_c, caplog):
+    """Until 2026-12-01 the 502 detail was "Query execution error: " and
+    Neo4j's text: its error code, GQL status and message."""
     agent_a.return_value = {"cypher": FENCED_CYPHER, "success": True, "error": None}
 
-    response = post_search(FakeDriver(error=syntax_error()))
+    with caplog.at_level(logging.ERROR):
+        response = post_search(FakeDriver(error=syntax_error()))
 
     assert response.status_code == 502, response.json()
-    detail = response.json()["detail"]
-    assert detail.startswith("Query execution error: ")
-    assert "Neo.ClientError.Statement.SyntaxError" in detail
+    assert response.json() == {"detail": graph_workflow.REJECTED_QUERY_MESSAGE}
+    assert "Neo.ClientError" not in response.text
+    assert "gql_status" not in response.text
+    assert "Neo.ClientError.Statement.SyntaxError" in caplog.text  # kept in the log
     agent_c.assert_not_called()
 
 
@@ -472,6 +481,40 @@ def test_search_reports_an_unreachable_database_as_502_without_its_address(agent
     assert "neo4j.example.internal" not in response.text
     assert "fd12:3456" not in response.text
     assert "neo4j.example.internal" in caplog.text  # kept in the log
+    agent_c.assert_not_called()
+
+
+def login_refused() -> Neo4jError:
+    """What the driver raises when Neo4j refuses the app's credentials."""
+    return Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Security.Unauthorized",
+        message="The client is unauthorized due to authentication failure.",
+    )
+
+
+def database_unavailable() -> Neo4jError:
+    """What the driver raises when the database is not serving queries."""
+    return Neo4jError._hydrate_neo4j(
+        code="Neo.TransientError.General.DatabaseUnavailable",
+        message="Database 'neo4j' is unavailable.",
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(login_refused(), id="login refused"),
+        pytest.param(database_unavailable(), id="database unavailable"),
+    ],
+)
+def test_other_neo4j_failures_answer_502_with_the_fixed_message_only(error, agent_a, agent_c, caplog):
+    with caplog.at_level(logging.ERROR):
+        response = post_search(FakeDriver(error=error))
+
+    assert response.status_code == 502, response.json()
+    assert response.json() == {"detail": graph_workflow.DATABASE_ERROR_MESSAGE}
+    assert error.code in caplog.text  # kept in the log
+    assert agent_a.call_count == 1  # not sent back to Agent A
     agent_c.assert_not_called()
 
 

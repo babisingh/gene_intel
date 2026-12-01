@@ -14,9 +14,10 @@ DECLINED_MESSAGE as the error.
 
 If Neo4j rejects the query itself (a Neo.ClientError.Statement error, such as
 a variable the query never bound), step 1 runs once more with the error, and
-step 2 runs the corrected query. Other failures, such as an unreachable
-database, are not retried, and their error is DATABASE_ERROR_MESSAGE: the
-driver's own text for them goes to the log only.
+step 2 runs the corrected query; if Neo4j rejects that one too, the error is
+REJECTED_QUERY_MESSAGE. Other failures, such as an unreachable database, are
+not retried, and their error is DATABASE_ERROR_MESSAGE. Neo4j's and the
+driver's own text goes to the log only, never into the error.
 
 If step 2 finds no genes, step 3 does not call Claude: the explanation is
 NO_RESULTS_MESSAGE, or NO_DOMAINS_MESSAGE when the query needs protein domains
@@ -70,14 +71,22 @@ NO_DOMAINS_MESSAGE = (
     "anything for now."
 )
 
-# Shown when the Neo4j step fails for a reason other than Neo4j rejecting the
-# query. For a connection failure the driver's text names the database's host
-# and its private network address (checked with the real driver on
-# 2026-11-27), and api/search.py sends the error to the browser, so that text
-# goes to the log only.
+# The errors a failed Neo4j step ends with. api/search.py sends the error to
+# the browser, so it is one of these fixed messages and never the database's
+# own text, which goes to the log only: for a connection failure the driver's
+# text names the database's host and its private network address (checked
+# with the real driver on 2026-11-27), and for a rejected query Neo4j's text
+# carries its error code, GQL status and message.
+#
+# DATABASE_ERROR_MESSAGE: any failure other than Neo4j rejecting the query.
 DATABASE_ERROR_MESSAGE = (
     "The gene database could not run this search, so nothing was searched. "
     "Try again in a minute."
+)
+# REJECTED_QUERY_MESSAGE: Neo4j rejected the query, and Agent A's rewrite too.
+REJECTED_QUERY_MESSAGE = (
+    "The gene database could not run the search written for this question, so "
+    "nothing was searched. Try again, or ask the question another way."
 )
 
 # A query that needs domain annotations.
@@ -208,9 +217,8 @@ def neo4j_node(state: SearchState, driver) -> SearchState:
             "raw_results": [],
             "edges": [],
             "success": False,
-            # Neo4j's text for a rejected query is about the query, and helps
-            # whoever reads it; anything else may name the database's address.
-            "error": f"Query execution error: {exc}" if is_rejected_query(exc) else DATABASE_ERROR_MESSAGE,
+            # A fixed message: the exception's text is in the log line above.
+            "error": REJECTED_QUERY_MESSAGE if is_rejected_query(exc) else DATABASE_ERROR_MESSAGE,
             "failed_step": "neo4j",
         }
 
