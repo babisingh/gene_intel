@@ -7,8 +7,9 @@ A failed step ends the flow with an error instead of an empty result:
 422 if Agent A could not write a query that passes validation or Claude
 declined the question, 502 if the Neo4j step failed (the database rejected
 the query or could not be reached), 500 with SEARCH_FAILED_MESSAGE for
-anything else. An error that could name the database's address is logged,
-not sent.
+anything else. The database's and the driver's own text is logged, not sent:
+a failed Neo4j step answers with REJECTED_QUERY_MESSAGE or
+DATABASE_ERROR_MESSAGE from graph_workflow.py.
 """
 
 import asyncio
